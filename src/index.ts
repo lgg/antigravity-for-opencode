@@ -106,9 +106,9 @@ const v1Server: Plugin = async (ctx) => {
             .describe("The task to send to agy/Gemini. Be specific and scoped."),
 
           tier: tool.schema
-            .enum(["flash-3.8-hi", "flash-3.8-med", "flash-3.8-lo", "claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "argon-4-hi", "argon-4-med", "argon-4-lo"])
+            .enum(["flash-3.8-hi", "flash-3.8-med", "flash-3.8-lo", "claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "argon-4-hi", "argon-4-med", "argon-4-lo", "hydrogen-4-hi", "hydrogen-4-med", "hydrogen-4-lo", "hydrogen-4-xhigh", "neon-4-hi", "neon-4-med", "neon-4-lo", "neon-4-xhigh", "gpt-oss-120b-med"])
             .optional()
-            .describe("Model tier. flash-3.8-med (default) = Gemini 3.8 Flash Medium (works on every account). flash-3.8-hi = Gemini 3.8 Flash High, flash-3.8-lo = cheapest Flash. claude-sonnet-5-5-hi/med/lo = Claude Sonnet 5.5 (requires a Pro or Ultra plan). claude-opus-5-5-hi/med/lo = Claude Opus 5.5 (requires a Pro or Ultra plan). argon-4-hi/med/lo = Gemini 4 Argon (Ultra plan only). Gemini 3.6/3.7 Flash and 3.1 Pro tiers were removed upstream (Enterprise-only) and now return INVALID_TIER."),
+            .describe("Model tier. flash-3.8-med (default); flash-3.8-hi/med/lo = Gemini 3.8 Flash; claude-sonnet-5-5-hi/med/lo and claude-opus-5-5-hi/med/lo; argon-4-hi/med/lo; hydrogen-4-hi/med/lo/xhigh; neon-4-hi/med/lo/xhigh; gpt-oss-120b-med. Non-Flash tiers and exact model overrides require explicit OPENCODE_AGY_ALLOW_OTHER_MODELS=1. Account availability varies; use agy models. Removed tiers return INVALID_TIER."),
 
           dir: tool.schema
             .string()

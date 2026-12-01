@@ -16,7 +16,16 @@ export type Tier =
   | "claude-opus-5-5-lo"
   | "argon-4-hi"
   | "argon-4-med"
-  | "argon-4-lo";
+  | "argon-4-lo"
+  | "hydrogen-4-hi"
+  | "hydrogen-4-med"
+  | "hydrogen-4-lo"
+  | "hydrogen-4-xhigh"
+  | "neon-4-hi"
+  | "neon-4-med"
+  | "neon-4-lo"
+  | "neon-4-xhigh"
+  | "gpt-oss-120b-med";
 
 export interface AgyOptions {
   prompt: string;
@@ -76,6 +85,15 @@ const TIER_MODEL: Record<Tier, string> = {
   "argon-4-hi": "Gemini 4 Argon (High)",
   "argon-4-med": "Gemini 4 Argon (Medium)",
   "argon-4-lo": "Gemini 4 Argon (Low)",
+  "hydrogen-4-hi": "Gemini 4 Hydrogen (High)",
+  "hydrogen-4-med": "Gemini 4 Hydrogen (Medium)",
+  "hydrogen-4-lo": "Gemini 4 Hydrogen (Low)",
+  "hydrogen-4-xhigh": "Gemini 4 Hydrogen (XHigh)",
+  "neon-4-hi": "Gemini 4 Neon (High)",
+  "neon-4-med": "Gemini 4 Neon (Medium)",
+  "neon-4-lo": "Gemini 4 Neon (Low)",
+  "neon-4-xhigh": "Gemini 4 Neon (XHigh)",
+  "gpt-oss-120b-med": "GPT-OSS 120B (Medium)",
 };
 
 /**
@@ -90,7 +108,7 @@ const MAX_TIMEOUT_MS = 4 * 60 * 60 * 1000;
  * Normalize timeout input to a string agy understands (e.g. "5m", "300s", "4h").
  *
  * Uniform default when no explicit timeout is provided: "15m" for every
- * tier (all 12 tiers share one default; no per-tier branching).
+ * tier (all 21 tiers share one default; no per-tier branching).
  *
  * Accepts:
  *  - undefined / null            → "15m"
@@ -332,7 +350,7 @@ export function parseConversationIdFromLog(log: string): string | undefined {
 export function buildAgyArgs(opts: AgyOptions): string[] {
   // Validate explicit tier before model selection so an exact model override
   // cannot make an invalid tier valid (v0.8.0 invariant 8).
-  if (opts.tier !== undefined && !(opts.tier in TIER_MODEL)) {
+  if (opts.tier !== undefined && !Object.hasOwn(TIER_MODEL, opts.tier)) {
     throw new AgyError(`Unknown tier: ${opts.tier}`, "INVALID_TIER");
   }
   const model = opts.model || TIER_MODEL[opts.tier ?? "flash-3.8-med"];
@@ -718,15 +736,12 @@ function classifyError(stderr: string, exitCode: number): AgyError | null {
     blob.includes("available models") ||
     blob.includes("agy_error")
   ) {
-    const ultraOnly = blob.includes("argon");
     return new AgyError(
       "agy model not found — requested model is unavailable for this account",
       "MODEL_NOT_FOUND",
       {
         exitCode,
-        hint: ultraOnly
-          ? "Argon 4 tiers require the Ultra plan (plan is resolved server-side from the signed-in account; upgrade or pick another tier)"
-          : "model requires a higher account plan (Pro/Ultra) or was removed upstream; run `agy models` to list the models this account may use",
+        hint: "model requires a higher account plan (Pro/Ultra) or was removed upstream; run `agy models` to list the models this account may use",
       }
     );
   }

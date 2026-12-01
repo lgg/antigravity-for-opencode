@@ -9,7 +9,7 @@ describe("Task 1: package.json contracts & dependencies", () => {
   const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
 
   test("version is bumped to 0.11.0", () => {
-    expect(pkg.version).toBe("0.12.0");
+    expect(pkg.version).toBe("0.16.0");
   });
 
   test("peerDependencies includes both @opencode-ai/plugin and @opencode/plugin", () => {
