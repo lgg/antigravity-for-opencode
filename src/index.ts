@@ -173,7 +173,7 @@ const v1Server: Plugin = async (ctx) => {
               continue: args.continue,
               conversation: args.conversation,
               model: args.model,
-              signal: context.abort,
+              signal: context?.abort,
             });
 
             return buildAgyToolResult({ ...args, sandbox: args.sandbox ?? true }, result);

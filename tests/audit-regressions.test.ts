@@ -1,6 +1,8 @@
 import { test, expect } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { AgyError, buildAgyArgs, isValidConversationId, parseConversationIdFromLog, runAgy, validateCommandLength } from "../src/agy-runner";
+import { writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { AgyError, scrubSecrets, buildAgyArgs, isValidConversationId, parseConversationIdFromLog, runAgy, validateCommandLength } from "../src/agy-runner";
 import { AGY_V2_TOOL_SCHEMA, setupV2Plugin } from "../src/agy-v2";
 import { upsertRegistryEntry } from "../src/agy-command";
 
@@ -62,3 +64,41 @@ test("registry can repair stale template entries and retries failed adds", async
   expect(attempts).toBe(2);
   expect(AGY_V2_TOOL_SCHEMA.additionalProperties).toBe(false);
 });
+
+
+test("quoted multi-word secrets and embedded URL credentials are redacted", () => {
+  const cleaned = scrubSecrets('PASSWORD="first second third" DATABASE_URL="postgres://user:fixture@host/db"');
+  expect(cleaned).not.toContain("first");
+  expect(cleaned).not.toContain("second");
+  expect(cleaned).not.toContain("third");
+  expect(cleaned).not.toContain("fixture");
+});
+test("non-model AGY_ERROR is not misclassified as MODEL_NOT_FOUND", async () => {
+  await expect(runAgy({prompt:"review"}, (() => fake("",'AGY_ERROR {"message":"internal failure"}',1)) as any)).rejects.toMatchObject({code:"AGY_FAILED"});
+});
+test("native subprocess round-trip with real pipes, filtered environment and temp cwd", async () => {
+  const fixtureDir=mkdtempSync(join(tmpdir(),"agy-native-fixture-"));
+  const file=join(fixtureDir,"stub.ts");
+  let childDir="";
+  const previous=process.env.AUDIT_PRIVATE_SECRET;
+  try {
+    process.env.AUDIT_PRIVATE_SECRET="private-fixture";
+    writeFileSync(file, 'const args=process.argv.slice(2); console.log(JSON.stringify({status:"SUCCESS",response:JSON.stringify({cwd:process.cwd(),sandbox:args.includes("--sandbox"),inherited:process.env.AUDIT_PRIVATE_SECRET??null,prompt:args.at(-1),lastFlag:args.at(-2)}),conversation_id:"native-123"}));');
+    const result=await runAgy({prompt:"review native fixture",analysisOnly:true}, ((argv:string[],options:any) => {
+      childDir=options.cwd;
+      return Bun.spawn([process.execPath,file,...argv.slice(1)],options);
+    }) as any);
+    const response=JSON.parse(result.stdout);
+    expect(response.cwd.toLowerCase()).toBe(childDir.toLowerCase());
+    expect(response.sandbox).toBe(true);
+    expect(response.inherited).toBe(null);
+    expect(response.prompt).toContain("review native fixture");
+    expect(response.lastFlag).toBe("-p");
+    expect(result.conversationId).toBe("native-123");
+    expect(existsSync(childDir)).toBe(false);
+  } finally {
+    if(previous===undefined)delete process.env.AUDIT_PRIVATE_SECRET;
+    else process.env.AUDIT_PRIVATE_SECRET=previous;
+    rmSync(fixtureDir,{recursive:true,force:true});
+  }
+}, 15_000);

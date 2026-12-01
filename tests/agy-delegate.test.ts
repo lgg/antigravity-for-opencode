@@ -297,6 +297,8 @@ describe("agy-delegate.sh hardening", () => {
     ["5h", "4h"],
     ["100h", "4h"],
     ["241m", "4h"],
+    ["999999999", "4h"],
+    [" 45s ", "45s"],
   ])("normalises timeout %s to %s", async (raw, expected) => {
     const res = await runTimeout(raw);
     expect(res.exitCode).toBe(0);
@@ -552,4 +554,16 @@ describe("agy-delegate.sh hardening", () => {
     expect(stderr).toContain("agy exited 7");
     expect(stderr).toContain("boom");
   });
+});
+
+
+test("manual wrapper does not inherit arbitrary secret variables and uses the configured cwd", async () => {
+  writeStub();
+  writeFileSync(join(bin,"agy"), '#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$AUDIT_PRIVATE_SECRET" "$PWD"\n');
+  chmodSync(join(bin,"agy"),0o755);
+  const child = join(ws,"nested");mkdirSync(child);
+  const res = await runScript(["--dir",child,"review"],{env:{AUDIT_PRIVATE_SECRET:"private-fixture"}});
+  expect(res.exitCode).toBe(0);
+  expect(res.stdout).toContain(realpathSync(child));
+  expect(res.stdout).not.toContain("private-fixture");
 });

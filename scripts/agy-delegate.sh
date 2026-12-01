@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # agy-delegate.sh — standalone wrapper around the Antigravity CLI (`agy`).
-# Matches the behavior of the opencode-agy plugin, with the same review and safety caveats.
+# Manual standalone wrapper, not the OpenCode review-only tool. Do not use to bypass review restrictions.
 # Supports 21 versioned tiers: flash-3.8-hi, flash-3.8-med, flash-3.8-lo, claude-sonnet-5-5-hi, claude-sonnet-5-5-med, claude-sonnet-5-5-lo, claude-opus-5-5-hi, claude-opus-5-5-med, claude-opus-5-5-lo, argon-4-hi, argon-4-med, argon-4-lo, neon-4-hi, neon-4-med, neon-4-lo, neon-4-xhigh, hydrogen-4-hi, hydrogen-4-med, hydrogen-4-lo, hydrogen-4-xhigh, and gpt-oss-120b-med (default: flash-3.8-med).
 # Timeout default is 15m for every tier; explicit values above 4h are clamped to 4h (enforced here, like the plugin).
 # Safety rules:
@@ -15,7 +15,7 @@
 #   - agy runs with a per-run 0700 temp dir holding its log file, removed on exit.
 #
 # Usage examples:
-#   ./scripts/agy-delegate.sh --project . "implement the feature"
+#   ./scripts/agy-delegate.sh --sandbox "review this text"
 #   ./scripts/agy-delegate.sh --tier claude-opus-5-5-hi --dir . "review this diff"
 #   echo "task" | ./scripts/agy-delegate.sh -
 #
@@ -131,6 +131,9 @@ model_for_tier() {
 #   - 0, 0-prefixed, negatives, fractions, unknown units, junk -> fatal
 normalize_timeout() {
   v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  [ -n "$v" ] || die "invalid timeout (empty value)"
   case "$v" in
     *[!0-9]*)
       if ! printf '%s' "$v" | grep -Eq '^[1-9][0-9]*[[:space:]]*([hH]|[mM]|[sS]|[mM][sS])$'; then
@@ -154,6 +157,7 @@ normalize_timeout() {
       esac
       # Length guard: 13+ digits of ms is far above 4h; avoids 64-bit overflow.
       if [ "${#v}" -gt 12 ]; then echo "4h"; return; fi
+      if [ "$v" -gt 14400000 ]; then echo "4h"; return; fi
       if [ "$v" -ge 60000 ]; then
         echo "$(((v + 59999) / 60000))m"
       else
@@ -242,16 +246,16 @@ else
   TIMEOUT="15m"
 fi
 
-# --dir containment: resolve with realpath; must equal or sit under the
-# workspace root (AGY_WORKSPACE_ROOT when set, else $PWD).
+# Resolve the configured root even when --dir is omitted.
+if [ -n "${AGY_WORKSPACE_ROOT:-}" ]; then
+  ROOT="$(realpath "$AGY_WORKSPACE_ROOT" 2>/dev/null)" || die "DIR_NOT_ALLOWED: workspace root does not resolve"
+else
+  ROOT="$(pwd -P)"
+fi
+[ -d "$ROOT" ] || die "DIR_NOT_ALLOWED: workspace root is not a directory"
 if [ -n "$DIR" ]; then
   [ -d "$DIR" ] || die "DIR_NOT_ALLOWED: '$DIR' does not exist"
   RESOLVED_DIR="$(realpath "$DIR" 2>/dev/null)" || die "DIR_NOT_ALLOWED: cannot resolve '$DIR'"
-  if [ -n "${AGY_WORKSPACE_ROOT:-}" ]; then
-    ROOT="$(realpath "$AGY_WORKSPACE_ROOT" 2>/dev/null)" || die "DIR_NOT_ALLOWED: AGY_WORKSPACE_ROOT '${AGY_WORKSPACE_ROOT}' does not resolve"
-  else
-    ROOT="$(pwd -P)"
-  fi
   case "$RESOLVED_DIR" in
     "$ROOT"|"$ROOT"/*) ;;
     *) die "DIR_NOT_ALLOWED: '$DIR' resolves to '$RESOLVED_DIR', outside workspace root '$ROOT'" ;;
@@ -277,11 +281,45 @@ chmod 700 "$RUNDIR"
 ARGS+=(--log-file "$RUNDIR/agy.log")
 
 # Single trap removes the per-run temp dir on any way out.
-trap 'rm -rf "$RUNDIR"' EXIT INT TERM
-
+# Only explicit runtime variables reach the child.
+CHILD_ENV=()
+for key in PATH HOME USER LOGNAME SHELL TMPDIR TEMP TMP TERM LANG LC_ALL LC_CTYPE TZ NO_COLOR FORCE_COLOR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy USERPROFILE APPDATA LOCALAPPDATA SYSTEMROOT WINDIR SYSTEMDRIVE COMSPEC PATHEXT; do
+  if [ "${!key+x}" = x ]; then CHILD_ENV+=("$key=${!key}"); fi
+done
+# Use GNU timeout (or Homebrew gtimeout) when installed.
+TIMEOUT_CMD=()
+timer="$(command -v timeout || command -v gtimeout || true)"
+if [ -n "$timer" ]; then
+  n="${TIMEOUT%%[!0-9]*}"
+  u="${TIMEOUT#"$n"}"
+  case "$u" in
+    h) seconds="$((n * 3600))" ;;
+    m) seconds="$((n * 60))" ;;
+    s) seconds="$n" ;;
+    ms) seconds="$(awk -v ms="$n" 'BEGIN { printf "%.3f", ms / 1000 }')" ;;
+  esac
+  TIMEOUT_CMD=("$timer" --kill-after=2s "$seconds")
+fi
+child_pid=""
+cleanup() { rm -rf "$RUNDIR"; }
+interrupt() {
+  if [ -n "$child_pid" ]; then kill -TERM "$child_pid" 2>/dev/null || true; fi
+  exit "$1"
+}
+trap cleanup EXIT
+trap 'interrupt 130' INT
+trap 'interrupt 143' TERM
 set +e
-agy "${ARGS[@]}" -p "$PROMPT" < /dev/null > "$RUNDIR/out.raw" 2> "$RUNDIR/err.raw"
+(
+  cd -- "${RESOLVED_DIR:-$ROOT}" || exit 1
+  # Cap individual raw output/log files at 8 MiB (4 MiB in POSIX block mode).
+  ulimit -f 8192 || exit 1
+  exec env -i ${CHILD_ENV[@]+"${CHILD_ENV[@]}"} ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} agy "${ARGS[@]}" -p "$PROMPT"
+) < /dev/null > "$RUNDIR/out.raw" 2> "$RUNDIR/err.raw" &
+child_pid=$!
+wait "$child_pid"
 RC=$?
+child_pid=""
 set -e
 
 if [ "$RC" -ne 0 ]; then

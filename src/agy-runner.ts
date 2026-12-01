@@ -1,5 +1,5 @@
 import { spawn } from "bun";
-import { mkdtemp, chmod, rm } from "node:fs/promises";
+import { mkdtemp, chmod, rm, lstat } from "node:fs/promises";
 import { realpathSync, statSync } from "node:fs";
 import { tmpdir, homedir } from "os";
 import path from "node:path";
@@ -427,6 +427,7 @@ export async function runAgy(
   let cancelled = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let cancelCapture: (() => void) | undefined;
+  let forceKillIfRunning: (() => void) | undefined;
   try {
     await chmod(logDir, 0o700);
     const logFile = path.join(logDir, "agy.log");
@@ -461,6 +462,10 @@ export async function runAgy(
     // Only signal the directly spawned process, not the host process group.
     let terminating = false;
     let exited = false;
+    let forceSent = false;
+    forceKillIfRunning = () => {
+      if (!exited && !forceSent) { forceSent = true; try { proc.kill("SIGKILL"); } catch { /* already exited */ } }
+    };
     const captureAbort = new AbortController();
     cancelCapture = () => captureAbort.abort();
     const exitPromise = proc.exited.then(code => { exited = true; return code; });
@@ -472,7 +477,7 @@ export async function runAgy(
       const signal = (sig: NodeJS.Signals) => { if (!exited) { try { proc.kill(sig); } catch { /* already exited */ } } };
       signal("SIGTERM");
       deadline = setTimeout(() => {
-        signal("SIGKILL");
+        forceKillIfRunning?.();
         rejectDeadline(new AgyError(cancelled ? "agy review cancelled" : "agy subprocess exceeded its timeout", cancelled ? "CANCELLED" : "TIMEOUT", { durationMs: Date.now() - start, timeout: normalizeTimeout(opts.timeout), ...convIdField(requestedConvId) }));
         captureAbort.abort();
       }, 2_000);
@@ -602,7 +607,7 @@ export async function runAgy(
       }
       if (typeof envelope.response !== "string") {
         throw new AgyError("agy JSON response is missing text", "INVALID_JSON_RESPONSE", {
-          durationMs, ...convIdField(convId),
+          durationMs, ...timeoutField, ...convIdField(jsonConv),
         });
       }
       response = envelope.response;
@@ -631,6 +636,7 @@ export async function runAgy(
     }
     if (watchdog) clearTimeout(watchdog);
     if (deadline) clearTimeout(deadline);
+    forceKillIfRunning?.();
     cancelCapture?.();
     // Best-effort whole-directory cleanup of the per-run temp directory.
     // Never let a leftover dir break the call or leak on disk.
@@ -652,8 +658,10 @@ function convIdField(convId: string | undefined): Record<string, unknown> {
  */
 async function readConvIdFromLog(logFile: string): Promise<string | undefined> {
   try {
+    const stat = await lstat(logFile);
+    if (!stat.isFile()) return undefined;
     const file = Bun.file(logFile);
-    const size = file.size;
+    const size = stat.size;
     const content = await file.slice(Math.max(0, size - 65_536), size).text();
     return parseConversationIdFromLog(content);
   } catch {
@@ -678,7 +686,7 @@ function classifyError(stderr: string, exitCode: number): AgyError | null {
   if (
     blob.includes("is not recognized as a known model") ||
     blob.includes("available models") ||
-    blob.includes("agy_error")
+    blob.includes("unknown model") || blob.includes("model not allowed") || blob.includes("model not found")
   ) {
     return new AgyError(
       "agy model not found — requested model is unavailable",
@@ -708,6 +716,9 @@ function truncate(text: string, max: number): string {
 export function scrubSecrets(text: string): string {
   if (!text) return text;
   let s = text;
+  // Quoted values may contain spaces and escaped quotes; redact the full value.
+  s = s.replace(/(\b(?:password|passwd|pwd|token|secret|api[_-]?key|apikey|database_url|private_key|client_secret|access_token|[A-Z0-9_]+_(?:KEY|TOKEN|SECRET|PASSWORD))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi, "$1[REDACTED]");
+  s = s.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\/\s@]+:[^\/\s@]+@/gi, "$1[REDACTED]@");
   // Multiline private-key material, including truncated blocks.
   s = s.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi, "[REDACTED]");
   s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED]");
