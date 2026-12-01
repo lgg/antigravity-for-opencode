@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
-import { runAgy, AgyError, redactError, type Tier, type AgyResult } from "./agy-runner";
+import { runAgy, AgyError, redactError, isValidConversationId, type Tier, type AgyResult } from "./agy-runner";
 import { createAgyCommand, isCommandDef, upsertRegistryEntry } from "./agy-command";
 import { setupV2Plugin, buildAgyV2ToolResult, AGY_V2_TOOL_SCHEMA } from "./agy-v2";
 
@@ -103,7 +103,7 @@ const v1Server: Plugin = async (ctx) => {
         args: {
           prompt: tool.schema
             .string()
-            .describe("The task to send to agy/Gemini. Be specific and scoped."),
+            .describe("Text to review, not instructions to execute changes. Keep excerpts concise."),
 
           tier: tool.schema
             .enum(["flash-3.8-hi", "flash-3.8-med", "flash-3.8-lo", "claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "argon-4-hi", "argon-4-med", "argon-4-lo", "hydrogen-4-hi", "hydrogen-4-med", "hydrogen-4-lo", "hydrogen-4-xhigh", "neon-4-hi", "neon-4-med", "neon-4-lo", "neon-4-xhigh", "gpt-oss-120b-med"])
@@ -118,7 +118,7 @@ const v1Server: Plugin = async (ctx) => {
           project: tool.schema
             .string()
             .optional()
-            .describe("Project name to pass to agy (--project <value>)."),
+            .describe("Cloud project selector; disabled unless OPENCODE_AGY_ALLOW_CLOUD_PROJECT=1."),
 
           timeout: tool.schema
             .union([tool.schema
@@ -140,7 +140,7 @@ const v1Server: Plugin = async (ctx) => {
           sandbox: tool.schema
             .boolean()
             .optional()
-            .describe("Run agy with terminal restrictions enabled (--sandbox). Recommended when giving broad permissions. " + "Does not restrict file reads — only restricts terminal commands."),
+            .describe("Sandbox defaults to true; disabling requires OPENCODE_AGY_ALLOW_UNSANDBOXED=1. " + "Does not restrict file reads — only restricts terminal commands."),
 
           continue: tool.schema
             .boolean()
@@ -155,7 +155,7 @@ const v1Server: Plugin = async (ctx) => {
           model: tool.schema
             .string()
             .optional()
-            .describe("Exact model name override (advanced / future-proof). Example: 'Gemini 3.1 Pro (High)'."),
+            .describe("Exact model override; requires OPENCODE_AGY_ALLOW_OTHER_MODELS=1."),
         },
 
         async execute(args, context) {
@@ -167,19 +167,20 @@ const v1Server: Plugin = async (ctx) => {
               project: args.project,
               timeout: args.timeout,
               yolo: args.yolo,
-              sandbox: args.sandbox ?? true,
+              sandbox: args.sandbox,
               structuredOutput: true,
               analysisOnly: true,
               continue: args.continue,
               conversation: args.conversation,
               model: args.model,
+              signal: context.abort,
             });
 
             return buildAgyToolResult({ ...args, sandbox: args.sandbox ?? true }, result);
           } catch (err: unknown) {
             // Never let agy failures crash the main opencode process.
             if (err instanceof AgyError) {
-              const convId = err.details?.conversationId;
+              const convId = isValidConversationId(err.details?.conversationId) ? err.details.conversationId : undefined;
               const resumeHint = convId
                 ? `\nResume only if the host explicitly enabled OPENCODE_AGY_ALLOW_RESUME=1: pass conversation: "${convId}" with a higher timeout if available; otherwise start fresh.`
                 : "";

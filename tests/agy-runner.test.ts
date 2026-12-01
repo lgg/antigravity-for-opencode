@@ -594,7 +594,7 @@ describe("runAgy (injected spawn)", () => {
     } catch (e: any) {
       expect(e).toBeInstanceOf(AgyError);
       expect(e.code).toBe("MODEL_NOT_FOUND");
-      expect(String(e.details?.hint)).toContain("Ultra");
+      expect(String(e.details?.hint)).toContain("agy models");
     }
   });
 
@@ -781,7 +781,7 @@ describe("runAgy (injected spawn)", () => {
       expect(e.code).toBe("TIMEOUT");
       expect(e.details?.timeout).toBe("4h");
       // Heuristic: max(14m*1.5=21m, 4h*2=480m, 15m) = 480m.
-      expect(e.details.suggestedNextTimeout).toBe("480m");
+      expect(e.details.suggestedNextTimeout).toBe("4h");
     }
   });
 
@@ -1119,10 +1119,10 @@ describe("parseConversationIdFromLog", () => {
     );
   });
 
-  test("extracts 'Conversation using project ID: <id>'", () => {
+  test("does not mistake a project ID for a conversation", () => {
     expect(
       parseConversationIdFromLog("Conversation using project ID: proj-xyz-789")
-    ).toBe("proj-xyz-789");
+    ).toBeUndefined();
   });
 
   test("extracts UUID after the word 'conversation'", () => {

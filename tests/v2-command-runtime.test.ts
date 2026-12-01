@@ -66,3 +66,12 @@ describe("OpenCode 2 slash command runtime contract", () => {
     })).rejects.toThrow("session.prompt API");
   });
 });
+
+
+test("slash command preserves literal dollar replacement syntax from user text", async () => {
+  let command: any, submitted: any;
+  await setupV2Plugin({ command: {transform: async (fn: any) => fn({add: (v: any) => command = v})}, session: {prompt: async (value: any) => submitted = value} });
+  const supplied = "Review JS replacement patterns: $$, $&, $\x60, $'";
+  await command.execute({sessionID:"session",prompt:{text:supplied},delivery:"queue"});
+  expect(submitted.text).toContain(supplied);
+});
