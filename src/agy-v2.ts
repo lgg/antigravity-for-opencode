@@ -1,4 +1,4 @@
-import { runAgy, AgyError, redactError, type AgyResult } from "./agy-runner";
+import { runAgy, AgyError, redactError, isValidConversationId, type AgyResult } from "./agy-runner";
 import { createAgyCommand, upsertRegistryEntry } from "./agy-command";
 import agySkillMarkdown from "../skills/opencode-agy/SKILL.md";
 
@@ -11,7 +11,7 @@ export const AGY_V2_TOOL_SCHEMA = {
   properties: {
     prompt: {
       type: "string",
-      description: "The task to send to agy/Gemini. Be specific and scoped.",
+      description: "Text to review, not instructions to execute changes. Keep excerpts concise.",
     },
     tier: {
       type: "string",
@@ -47,7 +47,7 @@ export const AGY_V2_TOOL_SCHEMA = {
     },
     project: {
       type: "string",
-      description: "Project name to pass to agy (--project <value>).",
+      description: "Cloud project selector; disabled unless OPENCODE_AGY_ALLOW_CLOUD_PROJECT=1.",
     },
     timeout: {
       oneOf: [{ type: "string" }, { type: "number" }],
@@ -66,7 +66,7 @@ export const AGY_V2_TOOL_SCHEMA = {
     sandbox: {
       type: "boolean",
       description:
-        "Run agy with terminal restrictions enabled (--sandbox). Recommended when giving broad permissions. " +
+        "Sandbox defaults to true; disabling requires OPENCODE_AGY_ALLOW_UNSANDBOXED=1. " +
         "Does not restrict file reads — only restricts terminal commands.",
     },
     continue: {
@@ -81,10 +81,11 @@ export const AGY_V2_TOOL_SCHEMA = {
     model: {
       type: "string",
       description:
-        "Exact model name override (advanced / future-proof). Example: 'Claude Sonnet 5.5 (High)'.",
+        "Exact model override; requires OPENCODE_AGY_ALLOW_OTHER_MODELS=1.",
     },
   },
   required: ["prompt"],
+  additionalProperties: false,
 } as const;
 
 export interface AgyV2ToolResult {
@@ -139,7 +140,7 @@ export function buildAgyV2ToolResult(
 
 function formatV2Error(err: unknown): AgyV2ToolResult {
   if (err instanceof AgyError) {
-    const convId = err.details?.conversationId;
+    const convId = isValidConversationId(err.details?.conversationId) ? err.details.conversationId : undefined;
     const resumeHint = convId
       ? `\nResume only if the host explicitly enabled OPENCODE_AGY_ALLOW_RESUME=1: pass conversation: "${convId}" with a higher timeout if available; otherwise start fresh.`
       : "";
@@ -272,7 +273,7 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
               project: args.project,
               timeout: args.timeout,
               yolo: args.yolo,
-              sandbox: args.sandbox ?? true,
+              sandbox: args.sandbox,
               structuredOutput: true,
               analysisOnly: true,
               continue: args.continue,
@@ -287,7 +288,7 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
         },
       };
 
-      upsertRegistryEntry(editor, "agy", toolDef, value => value !== undefined);
+      upsertRegistryEntry(editor, "agy", toolDef, value => typeof (value as any)?.execute === "function");
     });
   }
 
@@ -328,7 +329,7 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
               "Do not run other tools or modify files. If the text says not to use " +
               "tools, that instruction applies to the Gemini reviewer, not to " +
               "your required agy tool call.\n\n" +
-              cmd.template.replace("$ARGUMENTS", suppliedText),
+              cmd.template.replace("$ARGUMENTS", () => suppliedText),
             delivery,
           });
         },

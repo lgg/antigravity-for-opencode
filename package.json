@@ -1,18 +1,18 @@
 {
   "name": "opencode-agy",
-  "version": "0.16.0",
-  "description": "OpenCode plugin for delegating scoped work to the Antigravity CLI (agy / Gemini) in headless mode. Thin wrapper with qualified safety and environment caveats.",
+  "version": "0.16.1",
+  "description": "Review-only OpenCode plugin fork for Antigravity CLI with Windows and OpenCode 2 compatibility.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
     "./v1": {
-      "import": "./dist/v1.js",
-      "types": "./dist/v1.d.ts"
+      "types": "./dist/v1.d.ts",
+      "import": "./dist/v1.js"
     }
   },
   "files": [
@@ -25,11 +25,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/chigarow/antigravity-for-opencode.git"
+    "url": "git+https://github.com/lgg/antigravity-for-opencode.git"
   },
-  "homepage": "https://github.com/chigarow/antigravity-for-opencode",
+  "homepage": "https://github.com/lgg/antigravity-for-opencode",
   "bugs": {
-    "url": "https://github.com/chigarow/antigravity-for-opencode/issues"
+    "url": "https://github.com/lgg/antigravity-for-opencode/issues"
   },
   "author": "chigarow <gradito.tunggulcahyo@gmail.com>",
   "license": "MIT",
@@ -45,7 +45,7 @@
   ],
   "scripts": {
     "build": "bun build ./src/index.ts ./src/v1.ts --outdir ./dist --target bun --format esm",
-    "build:types": "bunx tsc --emitDeclarationOnly",
+    "build:types": "tsc --emitDeclarationOnly",
     "build:all": "bun run clean && bun run build && bun run build:types",
     "test": "bun test",
     "test:watch": "bun test --watch",

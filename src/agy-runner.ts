@@ -1,5 +1,5 @@
 import { spawn } from "bun";
-import { mkdtemp, chmod, rm } from "node:fs/promises";
+import { mkdtemp, chmod, rm, lstat } from "node:fs/promises";
 import { realpathSync, statSync } from "node:fs";
 import { tmpdir, homedir } from "os";
 import path from "node:path";
@@ -108,7 +108,7 @@ const MAX_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 /** Normalize a positive timeout; invalid values never reach the CLI. */
 function normalizeTimeout(t: string | number | undefined): string {
   if (t === undefined) return "15m";
-  const invalid = () => new AgyError("invalid timeout: expected a positive integer of ms or duration (5m, 300s, 2h)", "INVALID_TIMEOUT", { value: t });
+  const invalid = () => new AgyError("invalid timeout: expected a positive integer of ms or duration (5m, 300s, 2h)", "INVALID_TIMEOUT", { value: typeof t === "string" || typeof t === "number" ? t : typeof t });
   if (typeof t === "number") {
     if (!Number.isFinite(t) || !Number.isInteger(t) || t <= 0) throw invalid();
     return t > MAX_TIMEOUT_MS ? "4h" : formatMsToDuration(t);
@@ -168,7 +168,7 @@ function computeSuggestedNextTimeout(durationMs: number, used: string): string {
     Math.ceil(parsedTimeoutMs * 2),
     15 * 60_000
   );
-  return formatMsToDuration(suggestedMs);
+  return suggestedMs >= MAX_TIMEOUT_MS ? "4h" : formatMsToDuration(suggestedMs);
 }
 
 /**
@@ -177,8 +177,8 @@ function computeSuggestedNextTimeout(durationMs: number, used: string): string {
  * project-xxx shapes). Pure-punctuation captures like `"""` are noise
  * from Go log formatting and must be rejected.
  */
-function isPlausibleConversationId(id: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id);
+export function isValidConversationId(id: unknown): id is string {
+  return typeof id === "string" && /^(?:ses_[A-Za-z0-9_-]{4,64}|[A-Za-z0-9][A-Za-z0-9_-]{5,63})$/.test(id) && scrubSecrets(id) === id;
 }
 
 /**
@@ -198,7 +198,7 @@ function normalizeConversationId(id: string): string {
 function extractValidId(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   const cleaned = normalizeConversationId(raw);
-  return isPlausibleConversationId(cleaned) ? cleaned : undefined;
+  return isValidConversationId(cleaned) ? cleaned : undefined;
 }
 
 /**
@@ -211,8 +211,7 @@ function extractValidId(raw: string | undefined): string | undefined {
  *   2. conversationID=<id>      (unquoted)
  *   3. \bconversation="<id>"   (quoted, word boundary)
  *   4. \bconversation=<id>     (unquoted, word boundary)
- *   5. "Conversation using project ID: <id>"
- *   6. "conversation <uuid>"   (UUID-shaped token right after the word)
+ *   5. "conversation <uuid>"   (UUID-shaped token right after the word)
  * Returns undefined if nothing matches.
  * Captures are normalized: trailing/leading punctuation (commas, periods,
  * semicolons, quotes, brackets) is stripped before validation.
@@ -220,44 +219,28 @@ function extractValidId(raw: string | undefined): string | undefined {
 export function parseConversationIdFromLog(log: string): string | undefined {
   if (!log) return undefined;
 
-  // 1. conversationID="<id>" — most explicit, quoted.
-  let id = extractValidId(log.match(/conversationID\s*=\s*"([^"\s]+)"/i)?.[1]);
-  if (id) return id;
-
-  // 2. conversationID=<id> — unquoted, bounded by whitespace.
-  id = extractValidId(log.match(/conversationID\s*=\s*(\S+)/i)?.[1]);
-  if (id) return id;
-
-  // 3. \bconversation="<id>" — quoted. Word boundary prevents matching
-  // inside "myconversation" or "aconversation=".
-  id = extractValidId(
-    log.match(/\bconversation\s*=\s*"([^"\s]+)"/i)?.[1]
-  );
-  if (id) return id;
-
-  // 4. \bconversation=<id> — unquoted.
-  id = extractValidId(log.match(/\bconversation\s*=\s*(\S+)/i)?.[1]);
-  if (id) return id;
-
-  // 5. "Conversation using project ID: <id>" — Go log style.
-  id = extractValidId(
-    log.match(/Conversation using project ID:\s*(\S+)/i)?.[1]
-  );
-  if (id) return id;
-
-  // 6. "conversation <uuid>" — UUID-shaped token right after the word.
-  id = extractValidId(
-    log.match(
-      /conversation\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
-    )?.[1]
-  );
-  if (id) return id;
+  // Prefer specific markers, then the last valid ID within each pattern.
+  const patterns = [
+    /\bconversationID\s*=\s*"([^"\s]+)"/gi,
+    /\bconversationID\s*=\s*(\S+)/gi,
+    /\bconversation\s*=\s*"([^"\s]+)"/gi,
+    /\bconversation\s*=\s*(\S+)/gi,
+    /conversation\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi,
+  ];
+  for (const pattern of patterns) {
+    let found: string | undefined;
+    for (const match of log.matchAll(pattern)) {
+      const candidate = extractValidId(match[1]);
+      if (candidate) found = candidate;
+    }
+    if (found) return found;
+  }
 
   return undefined;
 }
 
 export function buildAgyArgs(opts: AgyOptions): string[] {
-  if (typeof opts.prompt !== "string" || !opts.prompt.trim()) {
+  if (typeof opts.prompt !== "string" || !opts.prompt.trim() || opts.prompt.includes("\0")) {
     throw new AgyError("prompt must be non-empty text", "INVALID_ARGUMENT");
   }
   for (const key of ["yolo", "sandbox", "continue", "analysisOnly", "structuredOutput"] as const) {
@@ -273,8 +256,8 @@ export function buildAgyArgs(opts: AgyOptions): string[] {
   }
   // Validate explicit tier before model selection so an exact model override
   // cannot make an invalid tier valid (v0.8.0 invariant 8).
-  if (opts.tier !== undefined && !Object.hasOwn(TIER_MODEL, opts.tier)) {
-    throw new AgyError(`Unknown tier: ${opts.tier}`, "INVALID_TIER");
+  if (opts.tier !== undefined && (typeof opts.tier !== "string" || !Object.hasOwn(TIER_MODEL, opts.tier))) {
+    throw new AgyError("Unknown or invalid model tier", "INVALID_TIER");
   }
   const model = opts.model || TIER_MODEL[opts.tier ?? "flash-3.8-med"];
   if (!model) {
@@ -284,7 +267,7 @@ export function buildAgyArgs(opts: AgyOptions): string[] {
     throw new AgyError("pass either continue or conversation, not both", "INVALID_ARGS");
   }
 
-  if (opts.conversation && !isPlausibleConversationId(opts.conversation)) {
+  if (opts.conversation && !isValidConversationId(opts.conversation)) {
     throw new AgyError("Invalid conversation ID", "INVALID_CONVERSATION_ID");
   }
   const timeout = normalizeTimeout(opts.timeout);
@@ -362,8 +345,11 @@ export function hasPermissionDenial(stderr: string): boolean {
  * Avoids holding huge tool output in RAM on low-memory Windows hosts.
  * The drain prevents subprocesses from deadlocking on a full stdout pipe.
  */
-export async function readCappedStream(stream: ReadableStream<Uint8Array>, cap = 1_000_000): Promise<string> {
+export async function readCappedStream(stream: ReadableStream<Uint8Array>, cap = 1_000_000, signal?: AbortSignal): Promise<string> {
   const reader = stream.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder();
   let output = "";
   let total = 0;
@@ -381,6 +367,7 @@ export async function readCappedStream(stream: ReadableStream<Uint8Array>, cap =
     if (output.length < cap) output += tail.slice(0, cap - output.length);
     return total > cap ? output + `\n... [truncated ${total - cap} chars]` : output;
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
@@ -392,7 +379,7 @@ export async function runAgy(
   spawnFn: SpawnFn = spawn
 ): Promise<AgyResult> {
   // Enforce review defaults at the runner boundary as well as both tool adapters.
-  if (opts.analysisOnly) opts = { ...opts, sandbox: opts.sandbox ?? true, structuredOutput: true };
+  if (opts.analysisOnly) opts = { ...opts, sandbox: opts.sandbox === undefined ? true : opts.sandbox, structuredOutput: true };
   const args = buildAgyArgs(opts);
   // An AI agent must not be able to silently opt into Antigravity's
   // unrestricted tool permissions just by setting yolo=true.
@@ -424,6 +411,7 @@ export async function runAgy(
       ((opts.tier !== undefined && !opts.tier.startsWith("flash-3.8-")) || opts.model)) {
     throw new AgyError("Custom or non-Flash models are disabled for delegated review.", "MODEL_NOT_ALLOWED");
   }
+  if (opts.signal?.aborted) throw new AgyError("agy review cancelled before launch", "CANCELLED");
   const start = Date.now();
   const requestedConvId = opts.conversation?.trim() || undefined;
 
@@ -436,10 +424,16 @@ export async function runAgy(
   let abortHandler: (() => void) | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let watchdogTriggered = false;
+  let cancelled = false;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let cancelCapture: (() => void) | undefined;
+  let forceKillIfRunning: (() => void) | undefined;
   try {
     await chmod(logDir, 0o700);
     const logFile = path.join(logDir, "agy.log");
-    args.push("--log-file", logFile);
+    // Options precede -p and its value, avoiding prompt/flag ambiguity.
+    args.splice(args.length - 2, 0, "--log-file", logFile);
+    validateCommandLength(["agy", ...args]);
     let proc;
     try {
       proc = spawnFn(["agy", ...args], {
@@ -464,37 +458,46 @@ export async function runAgy(
       throw err;
     }
 
-    // Direct child only: do not signal the host process group.
+    // Do not wait forever for a hung child or inherited stdout/stderr handles.
+    // Only signal the directly spawned process, not the host process group.
     let terminating = false;
+    let exited = false;
+    let forceSent = false;
+    forceKillIfRunning = () => {
+      if (!exited && !forceSent) { forceSent = true; try { proc.kill("SIGKILL"); } catch { /* already exited */ } }
+    };
+    const captureAbort = new AbortController();
+    cancelCapture = () => captureAbort.abort();
+    const exitPromise = proc.exited.then(code => { exited = true; return code; });
+    let rejectDeadline!: (error: AgyError) => void;
+    const hardDeadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
     const terminate = () => {
       if (terminating) return;
       terminating = true;
-      const signal = (sig: NodeJS.Signals) => { try { proc.kill(sig); } catch { /* already exited */ } };
+      const signal = (sig: NodeJS.Signals) => { if (!exited) { try { proc.kill(sig); } catch { /* already exited */ } } };
       signal("SIGTERM");
-      const escalation = setTimeout(() => signal("SIGKILL"), 2_000);
-      escalation.unref?.();
-      proc.exited.then(() => clearTimeout(escalation), () => clearTimeout(escalation));
+      deadline = setTimeout(() => {
+        forceKillIfRunning?.();
+        rejectDeadline(new AgyError(cancelled ? "agy review cancelled" : "agy subprocess exceeded its timeout", cancelled ? "CANCELLED" : "TIMEOUT", { durationMs: Date.now() - start, timeout: normalizeTimeout(opts.timeout), ...convIdField(requestedConvId) }));
+        captureAbort.abort();
+      }, 2_000);
     };
     if (opts.signal) {
-      if (opts.signal.aborted) terminate();
-      else {
-        abortHandler = terminate;
-        opts.signal.addEventListener("abort", abortHandler, { once: true });
-      }
+      abortHandler = () => { cancelled = true; terminate(); };
+      if (opts.signal.aborted) abortHandler();
+      else opts.signal.addEventListener("abort", abortHandler, { once: true });
     }
-    proc.stdin.end();
     const budget = parseTimeoutMs(normalizeTimeout(opts.timeout));
-    watchdog = setTimeout(() => {
-      watchdogTriggered = true;
-      terminate();
-    }, budget + 1_000);
-    watchdog.unref?.();
-
-    const [out, err, exit] = await Promise.all([
-      readCappedStream(proc.stdout, 1_000_000),
-      readCappedStream(proc.stderr, 32_000),
-      proc.exited,
+    watchdog = setTimeout(() => { watchdogTriggered = true; terminate(); }, budget + 1_000);
+    const capture = Promise.all([
+      readCappedStream(proc.stdout, 1_000_000, captureAbort.signal),
+      readCappedStream(proc.stderr, 32_000, captureAbort.signal),
+      exitPromise,
     ]);
+    // Attach rejection handlers before writing/closing stdin.
+    const completion = Promise.race([capture, hardDeadline]);
+    try { proc.stdin.end(); } catch { /* the child may already have exited */ }
+    const [out, err, exit] = await completion;
 
     const durationMs = Date.now() - start;
     if (watchdog) clearTimeout(watchdog);
@@ -514,6 +517,9 @@ export async function runAgy(
     const used = tIdx >= 0 ? args[tIdx + 1] : undefined;
     const timeoutField: Record<string, unknown> = used ? { timeout: used } : {};
 
+    if (cancelled || opts.signal?.aborted) {
+      throw new AgyError("agy review cancelled", "CANCELLED", { durationMs, ...timeoutField, ...convIdField(convId) });
+    }
     if (watchdogTriggered) {
       throw new AgyError("agy subprocess exceeded its timeout", "TIMEOUT", {
         durationMs, timeout: used, ...(used ? { suggestedNextTimeout: computeSuggestedNextTimeout(durationMs, used) } : {}), ...convIdField(convId),
@@ -569,6 +575,10 @@ export async function runAgy(
       );
     }
 
+    // A truncated diagnostic stream could hide a permission denial.
+    if (opts.analysisOnly && /\n\.\.\. \[truncated \d+ chars\]$/.test(err)) {
+      throw new AgyError("agy diagnostic output exceeded the review limit", "OUTPUT_LIMIT", { durationMs, ...timeoutField, ...convIdField(convId) });
+    }
     let response = out;
     let jsonConversationId: string | undefined;
     if (opts.structuredOutput) {
@@ -585,18 +595,19 @@ export async function runAgy(
           durationMs, ...convIdField(convId),
         });
       }
-      if (typeof envelope.conversation_id === "string" && isPlausibleConversationId(envelope.conversation_id)) {
+      if (typeof envelope.conversation_id === "string" && isValidConversationId(envelope.conversation_id)) {
         jsonConversationId = envelope.conversation_id;
       }
+      const jsonConv = jsonConversationId || convId;
       if (envelope.status !== "SUCCESS") {
         throw new AgyError("agy finished with status " + envelope.status, "AGY_STATUS_" + envelope.status, {
           message: truncate(scrubSecrets(String(envelope.error ?? "")), 1200),
-          durationMs, ...convIdField(convId),
+          durationMs, ...timeoutField, ...convIdField(jsonConv),
         });
       }
       if (typeof envelope.response !== "string") {
         throw new AgyError("agy JSON response is missing text", "INVALID_JSON_RESPONSE", {
-          durationMs, ...convIdField(convId),
+          durationMs, ...timeoutField, ...convIdField(jsonConv),
         });
       }
       response = envelope.response;
@@ -624,6 +635,9 @@ export async function runAgy(
       opts.signal.removeEventListener("abort", abortHandler);
     }
     if (watchdog) clearTimeout(watchdog);
+    if (deadline) clearTimeout(deadline);
+    forceKillIfRunning?.();
+    cancelCapture?.();
     // Best-effort whole-directory cleanup of the per-run temp directory.
     // Never let a leftover dir break the call or leak on disk.
     await rm(logDir, { recursive: true, force: true }).catch(() => {});
@@ -644,7 +658,11 @@ function convIdField(convId: string | undefined): Record<string, unknown> {
  */
 async function readConvIdFromLog(logFile: string): Promise<string | undefined> {
   try {
-    const content = await Bun.file(logFile).text();
+    const stat = await lstat(logFile);
+    if (!stat.isFile()) return undefined;
+    const file = Bun.file(logFile);
+    const size = stat.size;
+    const content = await file.slice(Math.max(0, size - 65_536), size).text();
     return parseConversationIdFromLog(content);
   } catch {
     return undefined;
@@ -668,14 +686,14 @@ function classifyError(stderr: string, exitCode: number): AgyError | null {
   if (
     blob.includes("is not recognized as a known model") ||
     blob.includes("available models") ||
-    blob.includes("agy_error")
+    blob.includes("unknown model") || blob.includes("model not allowed") || blob.includes("model not found")
   ) {
     return new AgyError(
-      "agy model not found — requested model is unavailable for this account",
+      "agy model not found — requested model is unavailable",
       "MODEL_NOT_FOUND",
       {
         exitCode,
-        hint: "model requires a higher account plan (Pro/Ultra) or was removed upstream; run `agy models` to list the models this account may use",
+        hint: "Run `agy models` to check availability for the signed-in account; models and entitlements can change.",
       }
     );
   }
@@ -698,6 +716,9 @@ function truncate(text: string, max: number): string {
 export function scrubSecrets(text: string): string {
   if (!text) return text;
   let s = text;
+  // Quoted values may contain spaces and escaped quotes; redact the full value.
+  s = s.replace(/(\b(?:password|passwd|pwd|token|secret|api[_-]?key|apikey|database_url|private_key|client_secret|access_token|[A-Z0-9_]+_(?:KEY|TOKEN|SECRET|PASSWORD))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi, "$1[REDACTED]");
+  s = s.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\/\s@]+:[^\/\s@]+@/gi, "$1[REDACTED]@");
   // Multiline private-key material, including truncated blocks.
   s = s.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi, "[REDACTED]");
   s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED]");
@@ -724,4 +745,15 @@ function redactDetails(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactDetails);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDetails(v)]));
   return value;
+}
+
+/** Reject OS command-line overflow before spawning (Windows is particularly limited). */
+export function validateCommandLength(argv: string[], platform = process.platform): void {
+  if (platform === "win32") {
+    // Conservatively include quotes, escaping of backslashes/quotes and NUL.
+    const length = argv.reduce((sum, arg) => sum + arg.length + 3 + (arg.match(/[\\"]/g)?.length ?? 0), 1);
+    if (length > 30_000) throw new AgyError("Review text exceeds Windows command-line capacity; split it into smaller excerpts", "PROMPT_TOO_LARGE");
+  } else if (argv.some(arg => Buffer.byteLength(arg, "utf8") > 120_000)) {
+    throw new AgyError("Review text exceeds command-line capacity; split it into smaller excerpts", "PROMPT_TOO_LARGE");
+  }
 }

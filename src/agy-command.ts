@@ -175,7 +175,10 @@ export function upsertRegistryEntry(
 ): void {
   if (typeof editor?.add === "function") {
     if (typeof editor.has === "function") {
-      if (editor.has(name)) return;
+      if (editor.has(name)) {
+        const existing = typeof editor.get === "function" ? editor.get(name) : undefined;
+        if (typeof editor.get !== "function" || isValid(existing)) return;
+      }
     } else {
       // Add-only editor: remember per editor which names we already added.
       let seen = registeredAddEditors.get(editor);

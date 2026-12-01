@@ -8,8 +8,8 @@ describe("Task 1: package.json contracts & dependencies", () => {
   const pkgPath = path.join(__dirname, "../package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
 
-  test("version is bumped to 0.11.0", () => {
-    expect(pkg.version).toBe("0.16.0");
+  test("version is valid semver", () => {
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   test("peerDependencies includes both @opencode-ai/plugin and @opencode/plugin", () => {
@@ -69,12 +69,11 @@ describe("Task 2: Subprocess Cancellation & V2 Adapter", () => {
 
     // Abort immediately
     ac.abort();
-    await promise;
-
+    await expect(promise).rejects.toMatchObject({code: "CANCELLED"});
     expect(killed).toBe(true);
   });
 
-  test("AgyOptions.signal: pre-aborted signal triggers process kill immediately", async () => {
+  test("AgyOptions.signal: pre-aborted signal prevents process launch", async () => {
     const { runAgy } = await import("../src/agy-runner");
 
     let killed = false;
@@ -102,15 +101,10 @@ describe("Task 2: Subprocess Cancellation & V2 Adapter", () => {
 
     const spawnFn: any = () => fakeProc;
 
-    await runAgy(
-      {
-        prompt: "test pre-aborted",
-        signal: ac.signal,
-      },
-      spawnFn
-    );
-
-    expect(killed).toBe(true);
+    let spawned = false;
+    await expect(runAgy({ prompt: "test pre-aborted", signal: ac.signal }, (() => { spawned = true; return fakeProc; }) as any)).rejects.toMatchObject({code: "CANCELLED"});
+    expect(spawned).toBe(false);
+    expect(killed).toBe(false);
   });
 
   test("AGY_V2_TOOL_SCHEMA: valid JSON Schema with expected properties", async () => {

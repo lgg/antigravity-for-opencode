@@ -1,0 +1,21 @@
+import { test, expect } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const dist=join(import.meta.dir,"..","dist");
+const built=existsSync(join(dist,"index.js"))&&existsSync(join(dist,"v1.js"));
+test.skipIf(!built)("built v2 and v1 entrypoints load, embed the skill and preserve their loader contracts",async()=>{
+  const v2=await import(pathToFileURL(join(dist,"index.js")).href);
+  const v1=await import(pathToFileURL(join(dist,"v1.js")).href);
+  expect(typeof v2.default).toBe("object");
+  expect(typeof v2.default.setup).toBe("function");
+  expect(Object.keys(v1)).toEqual(["default"]);
+  expect(typeof v1.default).toBe("function");
+  const tools:any[]=[],commands:any[]=[],skills:any[]=[];
+  await v2.default.setup({tool:{transform:async(f:any)=>f(tools)},command:{transform:async(f:any)=>f(commands)},skill:{transform:async(f:any)=>f({add:(s:any)=>skills.push(s)})}});
+  expect(tools[0].options.codemode).toBe(false);
+  expect(typeof commands[0].execute).toBe("function");
+  expect(skills[0].content).toContain("Never delegate editing");
+  expect(existsSync(join(dist,"index.d.ts"))).toBe(true);
+  expect(existsSync(join(dist,"v1.d.ts"))).toBe(true);
+});
