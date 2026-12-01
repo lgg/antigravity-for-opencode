@@ -12,7 +12,9 @@ test("review skill is registered once and keeps the fork's policy", async () => 
   const skill = entries.get("opencode-agy");
   expect(skill.content).toContain("Never delegate editing");
   expect(skill.content).toContain("OPENCODE_AGY_ALLOW_OTHER_MODELS=1");
-  expect(skill.content).not.toContain("---");
+  expect(skill.content).not.toMatch(/^---\s*$/m);
+  expect(skill.content).toContain("## Failures and recovery");
+  expect(skill.content).not.toMatch(/^name: opencode-agy$/m);
 });
 
 test("rejects prototype tiers and flag-shaped argument values", () => {
@@ -32,4 +34,25 @@ test("registers an executable command and visible tool idempotently", async () =
   expect(commands).toHaveLength(1);
   expect(typeof commands[0].execute).toBe("function");
   expect(commands[0].template).toBeUndefined();
+});
+
+test("stale built-in skill is refreshed and identical content is left untouched", async () => {
+  const entry: any = { id:"opencode-agy", name:"opencode-agy", content:"old", path:"/stale", description:"old" };
+  let updates=0, adds=0;
+  const editor={get:()=>entry,add:()=>{adds++},update:(_id:string,fn:any)=>{updates++;fn(entry)}};
+  const ctx={skill:{transform:async(fn:any)=>fn(editor)}};
+  await setupV2Plugin(ctx);
+  expect(updates).toBe(1);
+  expect(entry.path).toBe("/builtin/opencode-agy/SKILL.md");
+  expect(entry.content).toContain("Never delegate editing");
+  await setupV2Plugin(ctx);
+  expect(updates).toBe(1);
+  expect(adds).toBe(0);
+});
+
+test("skill registry failure never prevents command and tool registration", async () => {
+  const tools:any[]=[],commands:any[]=[];
+  await setupV2Plugin({tool:{transform:async(fn:any)=>fn(tools)},command:{transform:async(fn:any)=>fn(commands)},skill:{transform:async()=>{throw new Error("unavailable editor")}}});
+  expect(tools).toHaveLength(1);
+  expect(typeof commands[0].execute).toBe("function");
 });
