@@ -132,3 +132,9 @@ describe("isCommandDef validation", () => {
     expect(isCommandDef(["template"])).toBe(false);
   });
 });
+
+
+test("command validation accepts future fields but rejects inherited templates", () => {
+  expect(isCommandDef({template: "ok", futureField: true})).toBe(true);
+  expect(isCommandDef(Object.create({template: "inherited"}))).toBe(false);
+});

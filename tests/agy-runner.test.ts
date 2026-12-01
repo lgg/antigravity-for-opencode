@@ -151,8 +151,8 @@ describe("buildAgyArgs", () => {
     expect(args).toContain("45s");
   });
 
-  test("normalizes 0 or small to seconds", () => {
-    expect(buildAgyArgs({ prompt: "x", timeout: 0 })).toContain("0s");
+  test("rejects zero and normalizes small positive timeouts", () => {
+    expect(() => buildAgyArgs({ prompt: "x", timeout: 0 })).toThrow(AgyError);
     expect(buildAgyArgs({ prompt: "x", timeout: 5000 })).toContain("5s");
   });
 
@@ -306,7 +306,7 @@ describe("buildAgyArgs", () => {
     expect(loArgs).not.toContain("Gemini 3.8 Flash (Medium)");
   });
 
-  // ---- argon-4 family: mapping, 15m default, distinctness, overrides (Ultra-only upstream) ----
+  // ---- argon-4 family: mapping, 15m default, distinctness, overrides (account-dependent availability) ----
 
   test("argon-4-hi maps to Gemini 4 Argon (High) and defaults timeout to 15m", () => {
     const args = buildAgyArgs({ prompt: "x", tier: "argon-4-hi" });
@@ -487,9 +487,11 @@ describe("buildAgyArgs", () => {
     ).rejects.toMatchObject({ code: "INVALID_TIMEOUT" });
   });
 
-  test("literal 0 still coerces to 0s (preserved policy)", () => {
-    const args = buildAgyArgs({ prompt: "x", timeout: 0 });
-    expect(args).toContain("0s");
+  test("rejects malformed or non-positive timeout strings before spawn", () => {
+    for (const timeout of ["0", "0s", "-5m", "abc", "--sandbox", "1d", "5.5h"]) {
+      expect(() => buildAgyArgs({ prompt: "x", timeout })).toThrow(AgyError);
+    }
+    expect(buildAgyArgs({ prompt: "x", timeout: "2H" })).toContain("2h");
   });
 });
 

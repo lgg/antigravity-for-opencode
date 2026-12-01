@@ -139,24 +139,12 @@ export function parseAgyCommand(markdown: string): ParsedCommand {
  */
 export function isCommandDef(value: unknown): value is CommandDef {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  for (const key of Object.keys(value)) {
-    switch (key) {
-      case "template":
-      case "description":
-      case "agent":
-      case "model":
-      case "subtask":
-        break;
-      default:
-        return false;
-    }
+  const def = value as Record<string, unknown>;
+  if (!Object.hasOwn(def, "template") || typeof def.template !== "string" || !def.template.trim()) return false;
+  for (const key of ["description", "agent", "model"] as const) {
+    if (Object.hasOwn(def, key) && typeof def[key] !== "string") return false;
   }
-  if (!("template" in value)) return false;
-  if (typeof value.template !== "string" || value.template.trim().length === 0) return false;
-  if ("description" in value && typeof value.description !== "string") return false;
-  if ("agent" in value && typeof value.agent !== "string") return false;
-  if ("model" in value && typeof value.model !== "string") return false;
-  if ("subtask" in value && typeof value.subtask !== "boolean") return false;
+  if (Object.hasOwn(def, "subtask") && typeof def.subtask !== "boolean") return false;
   return true;
 }
 
@@ -196,7 +184,9 @@ export function upsertRegistryEntry(
         registeredAddEditors.set(editor, seen);
       }
       if (seen.has(name)) return;
+      editor.add(def);
       seen.add(name);
+      return;
     }
     editor.add(def);
     return;

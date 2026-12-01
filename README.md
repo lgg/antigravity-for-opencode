@@ -119,7 +119,7 @@ of this plugin.
   malformed envelope, or a headless permission-denial notice is reported as
   `AGY_ERROR` rather than silently accepted as success.
 - `yolo: true` / `--dangerously-skip-permissions` is rejected unless **the
-  Windows user explicitly sets** `OPENCODE_AGY_ALLOW_YOLO=1`. Do not enable
+  user explicitly sets** `OPENCODE_AGY_ALLOW_YOLO=1` **and** `sandbox: true` is used. Do not enable
   it for automated projects.
 - `sandbox: false` is rejected in delegated review unless
   `OPENCODE_AGY_ALLOW_UNSANDBOXED=1` is set. On Windows the sandbox and
@@ -137,8 +137,8 @@ of this plugin.
   `OPENCODE_AGY_ALLOW_RESUME=1` is explicitly configured.
 - Non-Flash tiers and exact `model` overrides are rejected by default.
   To enable additional models, set `OPENCODE_AGY_ALLOW_OTHER_MODELS=1` yourself.
-- Delegated child processes receive a filtered subset of the parent
-  environment, excluding common OpenAI, Codex, GitHub and cloud secret keys.
+- Delegated child processes receive only an explicit allowlist of runtime,
+  profile, proxy and TLS environment variables. Other variables are not inherited.
   The plugin cannot prevent access to secrets stored elsewhere.
 - The calling main agent remains responsible for verifying results and
   continuing if Gemini reports a limitation.
@@ -170,7 +170,7 @@ file access on Windows; setting `dir` widens access.
 The tool accepts `prompt`, `tier`, `timeout`, `model`, `continue`,
 `conversation`, `dir`, `project`, `sandbox`, and `yolo`.
 Use `continue` and `conversation` only for prior review-only sessions and only after opting in. Other models require opt-in.
-Tier defaults to `flash-3.8-med` if available to the authenticated account.
+Tier defaults to `flash-3.8-med` if available to the authenticated account. Timeouts must be positive, default to 15 minutes, and are capped at four hours; a host timer also terminates an overrunning child.
 
 ### Slash command
 

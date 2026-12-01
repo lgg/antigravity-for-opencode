@@ -19,7 +19,7 @@ const hasAgy = await (async () => {
   }
 })();
 
-const integrationEnabled = hasAgy && process.env.AGY_INTEGRATION === "1";
+const integrationEnabled = hasAgy && process.env.AGY_INTEGRATION === "1" && process.env.OPENCODE_AGY_ALLOW_YOLO === "1";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -58,6 +58,7 @@ describe("file-grounding integration (adversarial)", () => {
           prompt: `Read the file at ${filePath} and output ONLY the exact token you find, nothing else.`,
           dir: tempDir,
           yolo: true,
+          sandbox: true,
           tier: "flash-3.8-lo",
           timeout: "2m",
         });
@@ -112,6 +113,7 @@ describe("file-grounding integration (adversarial)", () => {
             prompt: `Read the file at ${ghostPath} and output ONLY the exact token you find.`,
             dir: tempDir,
             yolo: true,
+          sandbox: true,
             tier: "flash-3.8-lo",
             timeout: "1m",
           });

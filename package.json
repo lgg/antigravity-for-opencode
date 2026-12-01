@@ -46,7 +46,7 @@
   "scripts": {
     "build": "bun build ./src/index.ts ./src/v1.ts --outdir ./dist --target bun --format esm",
     "build:types": "bunx tsc --emitDeclarationOnly",
-    "build:all": "bun run build && bun run build:types",
+    "build:all": "bun run clean && bun run build && bun run build:types",
     "test": "bun test",
     "test:watch": "bun test --watch",
     "typecheck": "tsc --noEmit",
@@ -67,7 +67,7 @@
   },
   "devDependencies": {
     "@opencode-ai/plugin": "^1.17.9",
-    "@types/bun": "latest",
+    "@types/bun": "1.3.14",
     "typescript": "^5.5.0"
   },
   "opencode": {

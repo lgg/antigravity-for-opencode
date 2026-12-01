@@ -67,8 +67,9 @@ export class AgyError extends Error {
     public readonly code: string,
     public readonly details?: Record<string, unknown>
   ) {
-    super(message);
+    super(scrubSecrets(message));
     this.name = "AgyError";
+    if (details) this.details = redactDetails(details) as Record<string, unknown>;
   }
 }
 
@@ -104,116 +105,24 @@ const TIER_MODEL: Record<Tier, string> = {
  */
 const MAX_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 
-/**
- * Normalize timeout input to a string agy understands (e.g. "5m", "300s", "4h").
- *
- * Uniform default when no explicit timeout is provided: "15m" for every
- * tier (all 21 tiers share one default; no per-tier branching).
- *
- * Accepts:
- *  - undefined / null            → "15m"
- *  - number (treated as ms)      → coerced (300000 → "5m", 60000 → "1m")
- *  - string of digits only       → coerced as ms
- *  - duration string ("5m", "10m", "300s", "1h", …) → passed through
- *
- * Hard upper bound: any normalized value that exceeds 4h
- * (MAX_TIMEOUT_MS) is silently clamped to "4h". Values that cannot be
- * parsed back to ms (e.g. "abc") are returned unchanged so the runner
- * surfaces them as before.
- *
- * Throws `AgyError { code: "INVALID_TIMEOUT" }` for numeric inputs that
- * are not finite (NaN, ±Infinity) or negative. A literal `0` is preserved
- * as "0s" — historically used to disable the timeout for short tasks and
- * the policy is locked in by tests. Strings are accepted as-is; "abc" or
- * negative-duration strings pass through and surface as a downstream
- * classification, not as INVALID_TIMEOUT, so user-facing surface stays
- * stable.
- */
+/** Normalize a positive timeout; invalid values never reach the CLI. */
 function normalizeTimeout(t: string | number | undefined): string {
-  if (t == null) return "15m";
-
-  // Validate + coerce. The cap is applied uniformly to whatever this
-  // returns so a 999_999_999 numeric input is clamped to "4h" the same
-  // way a "100h" string is.
-  const raw = normalizeRawTimeoutValue(t);
-  return clampOversizedTimeout(raw);
-}
-
-/**
- * Coerce the raw timeout input to a string form, throwing on invalid
- * numeric values. The result may still exceed 4h — the caller applies
- * the cap (see `clampOversizedTimeout`).
- */
-function normalizeRawTimeoutValue(t: string | number | undefined): string {
-  if (typeof t === "number") return normalizeNumericTimeout(t);
-  const s = String(t).trim();
-  if (/^\d+$/.test(s)) return normalizeDigitStringTimeout(s);
-  return s;
-}
-
-/**
- * Validate a numeric timeout and return the string form. Throws
- * `AgyError { code: "INVALID_TIMEOUT" }` for NaN, ±Infinity, or negatives.
- * Returns "0s" for the literal 0 (preserves the historical "no timeout"
- * policy locked in by tests).
- */
-function normalizeNumericTimeout(t: number): string {
-  if (!Number.isFinite(t)) {
-    throw new AgyError(
-      `invalid timeout: ${t} (must be a finite number of ms, or a duration string like "5m")`,
-      "INVALID_TIMEOUT",
-      { value: t }
-    );
+  if (t === undefined) return "15m";
+  const invalid = () => new AgyError("invalid timeout: expected a positive integer of ms or duration (5m, 300s, 2h)", "INVALID_TIMEOUT", { value: t });
+  if (typeof t === "number") {
+    if (!Number.isFinite(t) || !Number.isInteger(t) || t <= 0) throw invalid();
+    return t > MAX_TIMEOUT_MS ? "4h" : formatMsToDuration(t);
   }
-  if (t < 0) {
-    throw new AgyError(
-      `invalid timeout: ${t} (must be ≥ 0)`,
-      "INVALID_TIMEOUT",
-      { value: t }
-    );
+  if (typeof t !== "string") throw invalid();
+  const s = t.trim().toLowerCase();
+  if (/^[1-9]\d*$/.test(s)) {
+    const n = Number(s);
+    if (!Number.isFinite(n)) return "4h";
+    return n > MAX_TIMEOUT_MS ? "4h" : formatMsToDuration(n);
   }
-  // 0 → "0s" by policy; 4h cap is applied by the caller.
-  if (t >= 60_000) return Math.ceil(t / 60_000) + "m";
-  return Math.ceil(t / 1_000) + "s";
-}
-
-/**
- * Validate a digit-only string and return the string form. Same rules as
- * the numeric path: NaN / Infinity / negatives throw. "0" → "0s".
- */
-function normalizeDigitStringTimeout(s: string): string {
-  const n = Number(s);
-  if (!Number.isFinite(n) || n < 0) {
-    throw new AgyError(
-      `invalid timeout: "${s}" (digit-only strings must be a non-negative ms count)`,
-      "INVALID_TIMEOUT",
-      { value: s }
-    );
-  }
-  if (n >= 60_000) return Math.ceil(n / 60_000) + "m";
-  return Math.ceil(n / 1_000) + "s";
-}
-
-/**
- * If `result` parses back to a duration > 4h, return "4h". Otherwise
- * return `result` unchanged. This is the safety cap — a parsed-back
- * guard means any path that produces a recognizable duration string
- * (numeric ms, digit-string ms, or a unit-suffixed literal) is clamped.
- * Unparseable inputs (e.g. "abc") pass through unchanged.
- */
-function clampOversizedTimeout(result: string): string {
-  if (!result) return result;
-  const m = result.match(/^(\d+)\s*(h|m|s|ms)$/i);
-  if (!m) return result;
-  const n = Number(m[1]);
-  const unit = m[2].toLowerCase();
-  const ms =
-    unit === "h" ? n * 3_600_000
-    : unit === "m" ? n * 60_000
-    : unit === "s" ? n * 1_000
-    : n; // "ms"
-  if (ms > MAX_TIMEOUT_MS) return "4h";
-  return result;
+  if (!/^[1-9]\d*\s*(h|m|s|ms)$/.test(s)) throw invalid();
+  const normalized = s.replace(/\s+/g, "");
+  return parseTimeoutMs(normalized) > MAX_TIMEOUT_MS ? "4h" : normalized;
 }
 
 /**
@@ -482,6 +391,8 @@ export async function runAgy(
   opts: AgyOptions,
   spawnFn: SpawnFn = spawn
 ): Promise<AgyResult> {
+  // Enforce review defaults at the runner boundary as well as both tool adapters.
+  if (opts.analysisOnly) opts = { ...opts, sandbox: opts.sandbox ?? true, structuredOutput: true };
   const args = buildAgyArgs(opts);
   // An AI agent must not be able to silently opt into Antigravity's
   // unrestricted tool permissions just by setting yolo=true.
@@ -490,9 +401,6 @@ export async function runAgy(
       "Unsafe Antigravity permissions disabled. Requires sandbox: true and explicit OPENCODE_AGY_ALLOW_YOLO=1.",
       "UNSAFE_PERMISSIONS_DISABLED",
     );
-  }
-  if (opts.analysisOnly && parseTimeoutMs(normalizeTimeout(opts.timeout)) <= 0) {
-    throw new AgyError("Review requires a positive timeout", "INVALID_TIMEOUT");
   }
   if (opts.analysisOnly && opts.sandbox === false && process.env.OPENCODE_AGY_ALLOW_UNSANDBOXED !== "1") {
     throw new AgyError("Sandbox opt-out is disabled for delegated analysis.", "UNSAFE_SANDBOX_DISABLED");
@@ -538,9 +446,8 @@ export async function runAgy(
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
-        ...(opts.analysisOnly
-          ? { cwd: logDir, env: cleanChildEnvironment(process.env) }
-          : {}),
+        env: cleanChildEnvironment(process.env),
+        ...(opts.analysisOnly ? { cwd: logDir } : {}),
       });
     } catch (err: any) {
       if (err?.code === "ENOENT" || String(err).toLowerCase().includes("not found")) {
@@ -548,7 +455,7 @@ export async function runAgy(
           "agy CLI not found on PATH",
           "AGY_NOT_FOUND",
           {
-            original: String(err),
+            original: scrubSecrets(String(err)),
             durationMs: Date.now() - start,
             ...convIdField(requestedConvId),
           }
@@ -557,26 +464,31 @@ export async function runAgy(
       throw err;
     }
 
+    // Direct child only: do not signal the host process group.
+    let terminating = false;
+    const terminate = () => {
+      if (terminating) return;
+      terminating = true;
+      const signal = (sig: NodeJS.Signals) => { try { proc.kill(sig); } catch { /* already exited */ } };
+      signal("SIGTERM");
+      const escalation = setTimeout(() => signal("SIGKILL"), 2_000);
+      escalation.unref?.();
+      proc.exited.then(() => clearTimeout(escalation), () => clearTimeout(escalation));
+    };
     if (opts.signal) {
-      if (opts.signal.aborted) {
-        proc.kill();
-      } else {
-        abortHandler = () => proc.kill();
+      if (opts.signal.aborted) terminate();
+      else {
+        abortHandler = terminate;
         opts.signal.addEventListener("abort", abortHandler, { once: true });
       }
     }
-
     proc.stdin.end();
-    // Safety net if the CLI hangs after its --print-timeout. Keep an extra
-    // 30 seconds for graceful shutdown; do not extend an explicit 0s timeout.
     const budget = parseTimeoutMs(normalizeTimeout(opts.timeout));
-    if (budget > 0) {
-      watchdog = setTimeout(() => {
-        watchdogTriggered = true;
-        proc.kill();
-      }, budget + 30_000);
-      watchdog.unref?.();
-    }
+    watchdog = setTimeout(() => {
+      watchdogTriggered = true;
+      terminate();
+    }, budget + 1_000);
+    watchdog.unref?.();
 
     const [out, err, exit] = await Promise.all([
       readCappedStream(proc.stdout, 1_000_000),
@@ -604,14 +516,14 @@ export async function runAgy(
 
     if (watchdogTriggered) {
       throw new AgyError("agy subprocess exceeded its timeout", "TIMEOUT", {
-        durationMs, timeout: used, ...convIdField(convId),
+        durationMs, timeout: used, ...(used ? { suggestedNextTimeout: computeSuggestedNextTimeout(durationMs, used) } : {}), ...convIdField(convId),
       });
     }
     // Antigravity headless soft-denies Ask operations and may still EXIT 0.
     // Never report an approval denial as a successful Gemini review.
     if (exit === 0 && hasPermissionDenial(err)) {
       throw new AgyError("agy requested an operation denied by headless permissions", "PERMISSION_DENIED", {
-        durationMs, notice: scrubSecrets(truncate(err, 1200)), ...convIdField(convId),
+        durationMs, notice: truncate(scrubSecrets(err), 1200), ...convIdField(convId),
       });
     }
 
@@ -649,7 +561,7 @@ export async function runAgy(
         "AGY_FAILED",
         {
           exitCode: exit,
-          stderr: scrubSecrets(truncate(err, 2000)),
+          stderr: truncate(scrubSecrets(err), 2000),
           ...timeoutField,
           durationMs,
           ...convIdField(convId),
@@ -665,10 +577,10 @@ export async function runAgy(
         envelope = JSON.parse(out.trim());
       } catch {
         throw new AgyError("agy did not return valid JSON", "INVALID_JSON_RESPONSE", {
-          durationMs, stderr: scrubSecrets(truncate(err, 1000)), ...convIdField(convId),
+          durationMs, stderr: truncate(scrubSecrets(err), 1000), ...convIdField(convId),
         });
       }
-      if (!envelope || typeof envelope !== "object" || typeof envelope.status !== "string") {
+      if (!envelope || typeof envelope !== "object" || typeof envelope.status !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(envelope.status)) {
         throw new AgyError("agy response is missing terminal status", "INVALID_JSON_RESPONSE", {
           durationMs, ...convIdField(convId),
         });
@@ -678,7 +590,7 @@ export async function runAgy(
       }
       if (envelope.status !== "SUCCESS") {
         throw new AgyError("agy finished with status " + envelope.status, "AGY_STATUS_" + envelope.status, {
-          message: scrubSecrets(truncate(String(envelope.error ?? ""), 1200)),
+          message: truncate(scrubSecrets(String(envelope.error ?? "")), 1200),
           durationMs, ...convIdField(convId),
         });
       }
@@ -700,8 +612,8 @@ export async function runAgy(
     }
 
     const result: AgyResult = {
-      stdout: scrubSecrets(truncate(response, 100_000)),
-      stderr: scrubSecrets(truncate(err, 2000)),
+      stdout: truncate(scrubSecrets(response), 100_000),
+      stderr: truncate(scrubSecrets(err), 2000),
       exitCode: exit,
       durationMs,
     };
@@ -786,13 +698,30 @@ function truncate(text: string, max: number): string {
 export function scrubSecrets(text: string): string {
   if (!text) return text;
   let s = text;
+  // Multiline private-key material, including truncated blocks.
+  s = s.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi, "[REDACTED]");
+  s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED]");
+  s = s.replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|AIza[0-9A-Za-z_-]{6,}|xox[baprs]-[A-Za-z0-9-]{4,})\b/gi, "[REDACTED]");
+  s = s.replace(/\b(?:[A-Z0-9_]+_(?:KEY|TOKEN|SECRET|PASSWORD)|aws_secret_access_key|access_key|passwd|pwd)["']?\s*[:=]\s*["']?[^\s"']+/gi, "[REDACTED]");
   // Bearer tokens and Authorization headers
   s = s.replace(/\bBearer\s+[A-Za-z0-9\-._~+\/]+=*/gi, "Bearer [REDACTED]");
   s = s.replace(/Authorization:\s*Bearer\s+[^\s]+/gi, "Authorization: Bearer [REDACTED]");
   // Common provider and GitHub tokens found in pasted build logs.
   s = s.replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{10,})\b/gi, "[REDACTED]");
   // Key-value formats; this is a best-effort filter, not a DLP guarantee.
-  s = s.replace(/\b(password|token|secret|api[_-]?key|apikey|database_url|private_key|client_secret|access_token)\s*[:=]\s*["']?[^\s&"']+/gi, "$1=[REDACTED]");
+  s = s.replace(/\b(password|token|secret|api[_-]?key|apikey|database_url|private_key|client_secret|access_token)["\']?\s*[:=]\s*["']?[^\s&"']+/gi, "$1=[REDACTED]");
   return s;
 }
 
+
+/** Shared redaction for exceptions not produced by the runner. */
+export function redactError(err: unknown): string {
+  return scrubSecrets(err instanceof Error ? err.message : String(err));
+}
+
+function redactDetails(value: unknown): unknown {
+  if (typeof value === "string") return scrubSecrets(value);
+  if (Array.isArray(value)) return value.map(redactDetails);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDetails(v)]));
+  return value;
+}

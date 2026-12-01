@@ -1,4 +1,4 @@
-import { runAgy, AgyError, type AgyResult } from "./agy-runner";
+import { runAgy, AgyError, redactError, type AgyResult } from "./agy-runner";
 import { createAgyCommand, upsertRegistryEntry } from "./agy-command";
 import agySkillMarkdown from "../skills/opencode-agy/SKILL.md";
 
@@ -56,12 +56,12 @@ export const AGY_V2_TOOL_SCHEMA = {
         "Numbers/strings of digits are normalized to proper duration (300000 → '5m'). " +
         "Default: '15m' for every tier. " +
         "Hard upper bound: any value above 4h is silently clamped to '4h'. " +
-        "For long tasks (big merges, heavy refactors) use '15m' or '30m'.",
+        "Only positive durations are accepted. For longer reviews use '15m' or '30m'.",
     },
     yolo: {
       type: "boolean",
       description:
-        "UNSAFE unrestricted permission mode. Blocked by default, requires user environment opt-in. Do not use for unattended review.",
+        "UNSAFE unrestricted permission mode. Blocked by default; requires sandbox: true and explicit OPENCODE_AGY_ALLOW_YOLO=1. Do not use for unattended review.",
     },
     sandbox: {
       type: "boolean",
@@ -72,11 +72,11 @@ export const AGY_V2_TOOL_SCHEMA = {
     continue: {
       type: "boolean",
       description:
-        "Resume the most recent agy conversation (--continue). Useful for long-running or multi-turn work.",
+        "Resume the most recent agy conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1.",
     },
     conversation: {
       type: "string",
-      description: "Resume a specific agy conversation by ID (--conversation <id>).",
+      description: "Resume a specific review conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1.",
     },
     model: {
       type: "string",
@@ -141,7 +141,7 @@ function formatV2Error(err: unknown): AgyV2ToolResult {
   if (err instanceof AgyError) {
     const convId = err.details?.conversationId;
     const resumeHint = convId
-      ? `\nTo resume this exact conversation: pass conversation: "${convId}" (or --continue) together with a higher timeout (see details.suggestedNextTimeout) if available.`
+      ? `\nResume only if the host explicitly enabled OPENCODE_AGY_ALLOW_RESUME=1: pass conversation: "${convId}" with a higher timeout if available; otherwise start fresh.`
       : "";
 
     const body = [
@@ -164,7 +164,7 @@ function formatV2Error(err: unknown): AgyV2ToolResult {
     };
   }
 
-  const message = err instanceof Error ? err.message : String(err);
+  const message = redactError(err);
   const body = [
     `AGY_UNEXPECTED_ERROR`,
     message,
@@ -238,7 +238,7 @@ async function registerAgySkill(ctx: any): Promise<void> {
     });
   } catch (err: unknown) {
     // Logged, not rethrown: a skill problem must never fail plugin setup.
-    console.warn("[opencode-agy] skill registration skipped:", err instanceof Error ? err.message : String(err));
+    console.warn("[opencode-agy] skill registration skipped:", redactError(err));
   }
 }
 

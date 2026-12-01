@@ -20,3 +20,16 @@ test("rejects prototype tiers and flag-shaped argument values", () => {
   expect(() => buildAgyArgs({prompt: "x", model: "--sandbox"})).toThrow();
   expect(() => buildAgyArgs({prompt: "x", conversation: "../bad"})).toThrow();
 });
+
+
+test("registers an executable command and visible tool idempotently", async () => {
+  const tools: any[] = [], commands: any[] = [];
+  const ctx = {tool: {transform: async (fn: any) => fn(tools)}, command: {transform: async (fn: any) => fn(commands)}};
+  await setupV2Plugin(ctx);
+  await setupV2Plugin(ctx);
+  expect(tools).toHaveLength(1);
+  expect(tools[0].options.codemode).toBe(false);
+  expect(commands).toHaveLength(1);
+  expect(typeof commands[0].execute).toBe("function");
+  expect(commands[0].template).toBeUndefined();
+});

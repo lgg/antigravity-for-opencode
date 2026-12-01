@@ -295,6 +295,9 @@ describe("Task 3: Universal Dual-Export Entrypoint", () => {
   test("Separate V1 entrypoint retains callable default", async () => {
     const mod = await import("../src/v1");
     expect(typeof mod.default).toBe("function");
+    expect(Object.keys(mod)).toEqual(["default"]);
+    expect(typeof mod.default.server).toBe("function");
+    expect(typeof mod.default.setup).toBe("function");
     const hooks = await mod.default(fakeV1Ctx());
     expect(hooks.tool?.agy).toBeDefined();
     expect(hooks.config).toBeDefined();

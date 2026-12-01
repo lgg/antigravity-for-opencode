@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
-import { runAgy, AgyError, type Tier, type AgyResult } from "./agy-runner";
+import { runAgy, AgyError, redactError, type Tier, type AgyResult } from "./agy-runner";
 import { createAgyCommand, isCommandDef, upsertRegistryEntry } from "./agy-command";
 import { setupV2Plugin, buildAgyV2ToolResult, AGY_V2_TOOL_SCHEMA } from "./agy-v2";
 
@@ -129,13 +129,13 @@ const v1Server: Plugin = async (ctx) => {
               "Numbers/strings of digits are normalized to proper duration (300000 → '5m'). " +
               "Default: '15m' for every tier. " +
               "Hard upper bound: any value above 4h is silently clamped to '4h'. " +
-              "For long tasks (big merges, heavy refactors) use '15m' or '30m'."
+              "Only positive durations are accepted. For longer reviews use '15m' or '30m'."
             ),
 
           yolo: tool.schema
             .boolean()
             .optional()
-            .describe("UNSAFE unrestricted permission mode. Blocked by default, requires user environment opt-in. Do not use for unattended review."),
+            .describe("UNSAFE unrestricted permission mode. Blocked by default; requires sandbox: true and explicit OPENCODE_AGY_ALLOW_YOLO=1. Do not use for unattended review."),
 
           sandbox: tool.schema
             .boolean()
@@ -145,12 +145,12 @@ const v1Server: Plugin = async (ctx) => {
           continue: tool.schema
             .boolean()
             .optional()
-            .describe("Resume the most recent agy conversation (--continue). Useful for long-running or multi-turn work."),
+            .describe("Resume the most recent agy conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1."),
 
           conversation: tool.schema
             .string()
             .optional()
-            .describe("Resume a specific agy conversation by ID (--conversation <id>)."),
+            .describe("Resume a specific review conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1."),
 
           model: tool.schema
             .string()
@@ -181,7 +181,7 @@ const v1Server: Plugin = async (ctx) => {
             if (err instanceof AgyError) {
               const convId = err.details?.conversationId;
               const resumeHint = convId
-                ? `\nTo resume this exact conversation: pass conversation: "${convId}" (or --continue) together with a higher timeout (see details.suggestedNextTimeout) if available.`
+                ? `\nResume only if the host explicitly enabled OPENCODE_AGY_ALLOW_RESUME=1: pass conversation: "${convId}" with a higher timeout if available; otherwise start fresh.`
                 : "";
 
               const body = [
@@ -205,7 +205,7 @@ const v1Server: Plugin = async (ctx) => {
               };
             }
 
-            const message = err instanceof Error ? err.message : String(err);
+            const message = redactError(err);
             const body = [
               `AGY_UNEXPECTED_ERROR`,
               message,
