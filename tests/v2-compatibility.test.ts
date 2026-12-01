@@ -73,7 +73,7 @@ describe("Task 2: Subprocess Cancellation & V2 Adapter", () => {
     expect(killed).toBe(true);
   });
 
-  test("AgyOptions.signal: pre-aborted signal triggers process kill immediately", async () => {
+  test("AgyOptions.signal: pre-aborted signal prevents process launch", async () => {
     const { runAgy } = await import("../src/agy-runner");
 
     let killed = false;

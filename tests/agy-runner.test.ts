@@ -780,7 +780,7 @@ describe("runAgy (injected spawn)", () => {
     } catch (e: any) {
       expect(e.code).toBe("TIMEOUT");
       expect(e.details?.timeout).toBe("4h");
-      // Heuristic: max(14m*1.5=21m, 4h*2=480m, 15m) = 480m.
+      // Retry suggestion respects the same four-hour hard limit.
       expect(e.details.suggestedNextTimeout).toBe("4h");
     }
   });

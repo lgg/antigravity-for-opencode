@@ -2,17 +2,17 @@
 
 # opencode-agy
 
-**Delegate scoped work to the Antigravity CLI (`agy` / Gemini) from OpenCode, in headless mode**
+**Independent code review via Antigravity CLI — Windows-friendly OpenCode fork**
 
-[![npm version](https://img.shields.io/npm/v/opencode-agy)](https://www.npmjs.com/package/opencode-agy)
+[![Verify](https://github.com/lgg/antigravity-for-opencode/actions/workflows/verify.yml/badge.svg)](https://github.com/lgg/antigravity-for-opencode/actions/workflows/verify.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![OpenCode](https://img.shields.io/badge/OpenCode-1.x%20%7C%202.x-blue)
 
-[Features](#features) • [Installation](#installation) • [Usage](#usage) • [Model tiers](#model-tiers) • [Safety](#safety--isolation) • [Development](#development)
+[Features](#features) • [Installation](#install-the-audited-fork-opencode-2x-windows) • [Usage](#usage-review-only-delegated-gemini-default) • [Model tiers](#model-tiers) • [Safety](#safety--limits) • [Development](#development)
 
 </div>
 
-A thin OpenCode plugin that delegates **review of supplied text** to the installed `agy` CLI in headless mode. It is not a security sandbox. It provides exactly two surfaces:
+A thin OpenCode plugin that delegates **review of supplied text** to the installed `agy` CLI in headless mode. It is not a security sandbox. It exposes two invocation surfaces and an embedded OpenCode 2 review skill:
 
 - **Tool `agy`** — the main agent calls it to delegate scoped work.
 - **Slash command `/agy`** — type `/agy your task` directly in the TUI.
@@ -30,14 +30,15 @@ A thin OpenCode plugin that delegates **review of supplied text** to the install
 
 ## Prerequisites
 
+- **Bun** (the build and tests use Bun 1.4.3 in CI)
+
 - The **Antigravity CLI** (`agy`): installed, on your `PATH`, and signed in (run `agy` once interactively to authenticate)
 - **OpenCode** 1.x or 2.x
 
 ## Install the audited fork (OpenCode 2.x, Windows)
 
 Do **not** use `opencode-agy@latest` from npm for this fork: the published
-upstream package differs from the patched code and fails the OpenCode 2 loader
-with a non-object default export.
+upstream package differs from the patched code and may not meet the fork's OpenCode 2 loader or review-policy requirements.
 
 Use OpenCode's **global plugin discovery directory**. This avoids local
 `file:///...` entries in the `plugins` configuration, which some 2.0.x
@@ -51,10 +52,17 @@ From **PowerShell 5.1**, with the cloned repository at
 ```powershell
 $repo = "D:\agents\antigravity-for-opencode"
 Set-Location $repo
-# Check out the reviewed/pinned commit for your version before building.
+# Update only a clean checkout of this fork on main; stop if you have local changes.
+if (git status --porcelain) { throw "Local changes present; commit or stash them first" }
+if ((git branch --show-current) -ne "main") { throw "Switch to the main branch first" }
+git pull --ff-only origin main
+if ($LASTEXITCODE -ne 0) { throw "Git update failed" }
 bun install --ignore-scripts
+if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 bun run typecheck
-bun run build
+if ($LASTEXITCODE -ne 0) { throw "Type-check failed" }
+bun run build:all
+if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
 $source = Join-Path $repo "dist\index.js"
 $pluginDir = Join-Path $HOME ".config\opencode\plugins"
@@ -94,8 +102,7 @@ Only after a real OpenCode 2 + agy smoke test passes should you enable
 unattended Ralph iterations. On subsequent rebuilds, copy `dist/index.js`
 into the discovery directory again.
 
-OpenCode 1.x uses a separate callable entrypoint `dist/v1.js`, and
-its plugin loading procedure is different.
+OpenCode 1.x uses a separate callable entrypoint `dist/v1.js`. Use that entrypoint with the legacy loader rather than `dist/index.js`; never load both versions at the same time.
 
 ## Usage: review-only delegated Gemini (default)
 
@@ -180,7 +187,7 @@ Tier defaults to `flash-3.8-med` if available to the authenticated account. Time
 
 ## Model tiers
 
-The `hi` / `med` / `lo` suffix selects reasoning effort. Gemini 3.8 Flash tiers are enabled by default for delegated reviews; the remaining tiers require explicit opt-in. All tiers default to a 15-minute timeout.
+The plugin supports 21 model tiers across seven families. The `hi` / `med` / `lo` suffix selects reasoning effort; Hydrogen and Neon also have `xhigh`. Gemini 3.8 Flash tiers are enabled by default for delegated reviews; the remaining tiers require explicit opt-in. All tiers default to a 15-minute timeout.
 
 | Tiers | Model | Account |
 | --- | --- | --- |
@@ -194,6 +201,9 @@ The `hi` / `med` / `lo` suffix selects reasoning effort. Gemini 3.8 Flash tiers 
 
 > [!NOTE]
 > Non-Flash tiers and exact model overrides remain disabled for review unless the host explicitly sets `OPENCODE_AGY_ALLOW_OTHER_MODELS=1`. Account availability varies; run `agy models`. For reference, official Gemini 3.8 Flash limits (documentation facts, not enforced by this plugin): 1,000,000 input/context tokens and 65,536 max output tokens ([model card](https://deepmind.google/models/model-cards/gemini-3-8-flash)).
+
+> [!NOTE]
+> Upstream reported a successful GPT-OSS 120B request on Antigravity CLI 1.5.12 on November 19, 2026 despite an announced removal date. Availability is not guaranteed; prefer a currently listed model for reliable workflows. Hydrogen and Neon availability also depends on the signed-in account.
 
 > [!WARNING]
 > `flash-3.5-*`, `flash-3.6-*`, `flash-3.7-*`, and `pro-3.1-*` were removed (Enterprise-only upstream) and have **no aliases** — they return `INVALID_TIER`. Map old names: `flash-3.5-hi/med` → `flash-3.8-hi/med`, and the old default `flash-3.7-med` → `flash-3.8-med`.
@@ -232,7 +242,7 @@ bun run build:all
 ```
 
 Windows CI runs host-compatible tests; Linux CI runs the full test
-suite. A real local OpenCode 2.x + Agy 1.3.x smoke test is still needed
+suite. CI also checks both built entrypoints and declaration files. A real local OpenCode 2.x + authenticated Agy smoke test is still needed
 before unattended use. Tests cover argument mapping, denied permissions,
 JSON statuses, optional directory access, process cancellation and timeouts.
 
@@ -248,4 +258,6 @@ Design inspired by [antigravity-for-claude-code](https://github.com/yuting0624/a
 
 The plugin registers `opencode-agy` in-process. It guides the host agent to delegate independent text reviews only; the host agent implements and verifies changes. All existing opt-in gates remain in force. OpenCode 1 uses the existing `./v1` entrypoint without skill registration.
 
-The standalone Bash delegate is a separate manually invoked CLI wrapper, not the review tool; do not use it to bypass the review policy. Its workspace and YOLO consent rules follow upstream. The plugin also requires sandbox for explicit YOLO opt-in.
+The standalone Bash delegate is a separate manually invoked CLI wrapper, not the review tool; do not use it to bypass the review policy. Its workspace and YOLO consent rules follow upstream. It filters the child environment, bounds individual output files and uses GNU `timeout` (or `gtimeout`) when available; without either, only the CLI timeout is active. The plugin also requires sandbox for explicit YOLO opt-in.
+
+The native plugin reports `CANCELLED` when stopped, refuses oversized command-line arguments (`PROMPT_TOO_LARGE`), and enforces a host timeout even if output pipes remain open. On Windows, split very large excerpts into smaller reviews rather than sending whole files. The CLI process is terminated directly, not as a guaranteed OS process tree; use OS-level isolation for strong containment.
