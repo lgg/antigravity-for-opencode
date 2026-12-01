@@ -172,8 +172,12 @@ describe("safe delegated review policy", () => {
       GITHUB_TOKEN: "secret3",
       GH_TOKEN: "secret4",
       DATABASE_URL: "secret5",
+      CUSTOM_PRIVATE_VALUE: "unknown secret",
+      SystemRoot: "C:\\Windows",
     });
     expect(clean.PATH).toBe("example");
+    expect(clean.CUSTOM_PRIVATE_VALUE).toBeUndefined();
+    expect(clean.SystemRoot).toBe("C:\\Windows");
     expect(clean.OPENAI_API_KEY).toBeUndefined();
     expect(clean.CODEX_AUTH_TOKEN).toBeUndefined();
     expect(clean.GITHUB_TOKEN).toBeUndefined();

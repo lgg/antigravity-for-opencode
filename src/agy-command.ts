@@ -160,6 +160,70 @@ export function isCommandDef(value: unknown): value is CommandDef {
   return true;
 }
 
+const registeredAddEditors = new WeakMap<object, Set<string>>();
+
+/**
+ * Insert `def` under `name` into whatever registry shape the host provides.
+ *
+ * Single implementation shared by v1 (`src/index.ts` config hook) and v2
+ * (`src/agy-v2.ts` transform editors), idempotent for every shape:
+ * - add-capable editors (OpenCode 2.x): append unless `has(name)` reports the
+ *   name taken; an add-only editor (no `has`) cannot be inspected, so what
+ *   this module already added is remembered per editor in a WeakMap (the
+ *   editor itself is never mutated);
+ * - Map registries: `set` unless `isValid` accepts the existing entry;
+ * - Array registries: push when absent, replace in place when invalid
+ *   (inserted entries are tagged with `name` so repeat calls can find them);
+ * - plain object registries: assign unless an own `name` key holds a value
+ *   `isValid` accepts.
+ * An entry `isValid` accepts is always preserved by identity (never copied),
+ * and sibling entries are never touched.
+ */
+export function upsertRegistryEntry(
+  editor: any,
+  name: string,
+  def: unknown,
+  isValid: (value: unknown) => boolean,
+): void {
+  if (typeof editor?.add === "function") {
+    if (typeof editor.has === "function") {
+      if (editor.has(name)) return;
+    } else {
+      // Add-only editor: remember per editor which names we already added.
+      let seen = registeredAddEditors.get(editor);
+      if (!seen) {
+        seen = new Set();
+        registeredAddEditors.set(editor, seen);
+      }
+      if (seen.has(name)) return;
+      seen.add(name);
+    }
+    editor.add(def);
+    return;
+  }
+  if (editor instanceof Map) {
+    if (!isValid(editor.get(name))) editor.set(name, def);
+    return;
+  }
+  if (Array.isArray(editor)) {
+    const index = editor.findIndex((entry) => entry?.name === name);
+    if (index === -1) {
+      editor.push({ name, ...(def as Record<string, unknown>) });
+      return;
+    }
+    if (isValid(editor[index])) return;
+    editor.splice(index, 1, { name, ...(def as Record<string, unknown>) });
+    return;
+  }
+  if (
+    editor &&
+    typeof editor === "object" &&
+    !(Object.hasOwn(editor, name) && isValid(editor[name]))
+  ) {
+    editor[name] = def;
+  }
+}
+
 /**
  * Produce a fresh `{ description, template }` from the embedded
  * `commands/agy.md` source. Each call returns an independent object

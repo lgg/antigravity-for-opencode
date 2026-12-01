@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import { runAgy, AgyError, type Tier, type AgyResult } from "./agy-runner";
-import { createAgyCommand, isCommandDef } from "./agy-command";
+import { createAgyCommand, isCommandDef, upsertRegistryEntry } from "./agy-command";
 import { setupV2Plugin, buildAgyV2ToolResult, AGY_V2_TOOL_SCHEMA } from "./agy-v2";
 
 export interface UniversalAgyPlugin extends Plugin {
@@ -227,13 +227,8 @@ const v1Server: Plugin = async (ctx) => {
     },
     config: async (cfg) => {
       // Preserve a schema-valid existing command; replace anything else.
-      if (isCommandDef(cfg.command?.agy)) {
-        return;
-      }
-      cfg.command = {
-        ...cfg.command,
-        agy: createAgyCommand(),
-      };
+      if (cfg.command == null || typeof cfg.command !== "object") cfg.command = {};
+      upsertRegistryEntry(cfg.command, "agy", createAgyCommand(), isCommandDef);
     },
   };
 };

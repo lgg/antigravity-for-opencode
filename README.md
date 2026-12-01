@@ -243,3 +243,9 @@ Pragmatic over clever. Minimal surface area. Failures are data, not crashes. The
 ---
 
 Design inspired by [antigravity-for-claude-code](https://github.com/yuting0624/antigravity-for-claude-code).
+
+## OpenCode 2 built-in review skill
+
+The plugin registers `opencode-agy` in-process. It guides the host agent to delegate independent text reviews only; the host agent implements and verifies changes. All existing opt-in gates remain in force. OpenCode 1 uses the existing `./v1` entrypoint without skill registration.
+
+The standalone Bash delegate is a separate manually invoked CLI wrapper, not the review tool; do not use it to bypass the review policy. Its workspace and YOLO consent rules follow upstream. The plugin also requires sandbox for explicit YOLO opt-in.

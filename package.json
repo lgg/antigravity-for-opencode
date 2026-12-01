@@ -20,7 +20,8 @@
     "scripts",
     "commands",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "skills"
   ],
   "repository": {
     "type": "git",
@@ -50,7 +51,7 @@
     "test:watch": "bun test --watch",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "prepublishOnly": "bun run build:all"
+    "prepublishOnly": "bun run typecheck && bun test && bun run build:all"
   },
   "peerDependencies": {
     "@opencode-ai/plugin": "^1.17.9 || ^1.18.0",

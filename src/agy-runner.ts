@@ -269,7 +269,7 @@ function computeSuggestedNextTimeout(durationMs: number, used: string): string {
  * from Go log formatting and must be rejected.
  */
 function isPlausibleConversationId(id: string): boolean {
-  return id.length > 0 && /[A-Za-z0-9]/.test(id);
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id);
 }
 
 /**
@@ -348,6 +348,20 @@ export function parseConversationIdFromLog(log: string): string | undefined {
 }
 
 export function buildAgyArgs(opts: AgyOptions): string[] {
+  if (typeof opts.prompt !== "string" || !opts.prompt.trim()) {
+    throw new AgyError("prompt must be non-empty text", "INVALID_ARGUMENT");
+  }
+  for (const key of ["yolo", "sandbox", "continue", "analysisOnly", "structuredOutput"] as const) {
+    if (opts[key] !== undefined && typeof opts[key] !== "boolean") {
+      throw new AgyError(`${key} must be boolean`, "INVALID_ARGUMENT");
+    }
+  }
+  for (const key of ["model", "project", "dir", "conversation"] as const) {
+    const value = opts[key];
+    if (value !== undefined && (typeof value !== "string" || !value.trim() || value.startsWith("-") || value.includes("\0"))) {
+      throw new AgyError(`Invalid ${key}`, "INVALID_ARGUMENT");
+    }
+  }
   // Validate explicit tier before model selection so an exact model override
   // cannot make an invalid tier valid (v0.8.0 invariant 8).
   if (opts.tier !== undefined && !Object.hasOwn(TIER_MODEL, opts.tier)) {
@@ -361,6 +375,9 @@ export function buildAgyArgs(opts: AgyOptions): string[] {
     throw new AgyError("pass either continue or conversation, not both", "INVALID_ARGS");
   }
 
+  if (opts.conversation && !isPlausibleConversationId(opts.conversation)) {
+    throw new AgyError("Invalid conversation ID", "INVALID_CONVERSATION_ID");
+  }
   const timeout = normalizeTimeout(opts.timeout);
 
   const args: string[] = [
@@ -418,9 +435,11 @@ export function validateAllowedDirectory(requested: string): string {
 }
 
 export function cleanChildEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const result = { ...source };
-  for (const name of Object.keys(result)) {
-    if (/^(OPENAI|CODEX|ANTHROPIC|GITHUB|GH_TOKEN|AWS_|AZURE_|DATABASE_URL)|(?:^|_)(?:TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL|PRIVATE_KEY|AUTH)(?:_|$)/i.test(name)) delete result[name];
+  // Explicit allowlist, including Windows runtime/profile variables.
+  const allowed = new Set("PATH HOME USER LOGNAME SHELL TMPDIR TEMP TMP TERM LANG LC_ALL LC_CTYPE TZ NO_COLOR FORCE_COLOR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY USERPROFILE APPDATA LOCALAPPDATA SYSTEMROOT WINDIR SYSTEMDRIVE COMSPEC PATHEXT HOMEDRIVE HOMEPATH PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86)".split(" "));
+  const result: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (allowed.has(name.toUpperCase()) && typeof value === "string") result[name] = value;
   }
   return result;
 }
@@ -466,11 +485,14 @@ export async function runAgy(
   const args = buildAgyArgs(opts);
   // An AI agent must not be able to silently opt into Antigravity's
   // unrestricted tool permissions just by setting yolo=true.
-  if (opts.yolo && process.env.OPENCODE_AGY_ALLOW_YOLO !== "1") {
+  if (opts.yolo && (process.env.OPENCODE_AGY_ALLOW_YOLO !== "1" || opts.sandbox !== true)) {
     throw new AgyError(
-      "Unsafe Antigravity permissions disabled. Set OPENCODE_AGY_ALLOW_YOLO=1 explicitly if you accept the risk.",
+      "Unsafe Antigravity permissions disabled. Requires sandbox: true and explicit OPENCODE_AGY_ALLOW_YOLO=1.",
       "UNSAFE_PERMISSIONS_DISABLED",
     );
+  }
+  if (opts.analysisOnly && parseTimeoutMs(normalizeTimeout(opts.timeout)) <= 0) {
+    throw new AgyError("Review requires a positive timeout", "INVALID_TIMEOUT");
   }
   if (opts.analysisOnly && opts.sandbox === false && process.env.OPENCODE_AGY_ALLOW_UNSANDBOXED !== "1") {
     throw new AgyError("Sandbox opt-out is disabled for delegated analysis.", "UNSAFE_SANDBOX_DISABLED");
@@ -651,7 +673,7 @@ export async function runAgy(
           durationMs, ...convIdField(convId),
         });
       }
-      if (typeof envelope.conversation_id === "string" && envelope.conversation_id.length > 0) {
+      if (typeof envelope.conversation_id === "string" && isPlausibleConversationId(envelope.conversation_id)) {
         jsonConversationId = envelope.conversation_id;
       }
       if (envelope.status !== "SUCCESS") {
