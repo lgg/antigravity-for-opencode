@@ -1,5 +1,6 @@
-import { runAgy, AgyError, type AgyResult } from "./agy-runner";
-import { createAgyCommand } from "./agy-command";
+import { runAgy, AgyError, redactError, type AgyResult } from "./agy-runner";
+import { createAgyCommand, upsertRegistryEntry } from "./agy-command";
+import agySkillMarkdown from "../skills/opencode-agy/SKILL.md";
 
 /**
  * Native JSON Schema for OpenCode 2.x tool registration.
@@ -27,9 +28,18 @@ export const AGY_V2_TOOL_SCHEMA = {
         "argon-4-hi",
         "argon-4-med",
         "argon-4-lo",
+        "hydrogen-4-hi",
+        "hydrogen-4-med",
+        "hydrogen-4-lo",
+        "hydrogen-4-xhigh",
+        "neon-4-hi",
+        "neon-4-med",
+        "neon-4-lo",
+        "neon-4-xhigh",
+        "gpt-oss-120b-med",
       ],
       description:
-        "Model tier. flash-3.8-med (default) = Gemini 3.8 Flash Medium (works on every account). flash-3.8-hi = Gemini 3.8 Flash High, flash-3.8-lo = cheapest Flash. claude-sonnet-5-5-hi/med/lo = Claude Sonnet 5.5 (requires a Pro or Ultra plan). claude-opus-5-5-hi/med/lo = Claude Opus 5.5 (requires a Pro or Ultra plan). argon-4-hi/med/lo = Gemini 4 Argon (Ultra plan only). Gemini 3.6/3.7 Flash and 3.1 Pro tiers were removed upstream (Enterprise-only) and are no longer accepted.",
+        "Model tier. flash-3.8-med (default); flash-3.8-hi/med/lo = Gemini 3.8 Flash; claude-sonnet-5-5-hi/med/lo and claude-opus-5-5-hi/med/lo; argon-4-hi/med/lo; hydrogen-4-hi/med/lo/xhigh; neon-4-hi/med/lo/xhigh; gpt-oss-120b-med. Non-Flash tiers and exact model overrides require explicit OPENCODE_AGY_ALLOW_OTHER_MODELS=1. Account availability varies; use agy models. Removed tiers return INVALID_TIER.",
     },
     dir: {
       type: "string",
@@ -46,12 +56,12 @@ export const AGY_V2_TOOL_SCHEMA = {
         "Numbers/strings of digits are normalized to proper duration (300000 → '5m'). " +
         "Default: '15m' for every tier. " +
         "Hard upper bound: any value above 4h is silently clamped to '4h'. " +
-        "For long tasks (big merges, heavy refactors) use '15m' or '30m'.",
+        "Only positive durations are accepted. For longer reviews use '15m' or '30m'.",
     },
     yolo: {
       type: "boolean",
       description:
-        "UNSAFE unrestricted permission mode. Blocked by default, requires user environment opt-in. Do not use for unattended review.",
+        "UNSAFE unrestricted permission mode. Blocked by default; requires sandbox: true and explicit OPENCODE_AGY_ALLOW_YOLO=1. Do not use for unattended review.",
     },
     sandbox: {
       type: "boolean",
@@ -62,11 +72,11 @@ export const AGY_V2_TOOL_SCHEMA = {
     continue: {
       type: "boolean",
       description:
-        "Resume the most recent agy conversation (--continue). Useful for long-running or multi-turn work.",
+        "Resume the most recent agy conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1.",
     },
     conversation: {
       type: "string",
-      description: "Resume a specific agy conversation by ID (--conversation <id>).",
+      description: "Resume a specific review conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1.",
     },
     model: {
       type: "string",
@@ -131,7 +141,7 @@ function formatV2Error(err: unknown): AgyV2ToolResult {
   if (err instanceof AgyError) {
     const convId = err.details?.conversationId;
     const resumeHint = convId
-      ? `\nTo resume this exact conversation: pass conversation: "${convId}" (or --continue) together with a higher timeout (see details.suggestedNextTimeout) if available.`
+      ? `\nResume only if the host explicitly enabled OPENCODE_AGY_ALLOW_RESUME=1: pass conversation: "${convId}" with a higher timeout if available; otherwise start fresh.`
       : "";
 
     const body = [
@@ -154,7 +164,7 @@ function formatV2Error(err: unknown): AgyV2ToolResult {
     };
   }
 
-  const message = err instanceof Error ? err.message : String(err);
+  const message = redactError(err);
   const body = [
     `AGY_UNEXPECTED_ERROR`,
     message,
@@ -169,6 +179,67 @@ function formatV2Error(err: unknown): AgyV2ToolResult {
       unexpected: true,
     },
   };
+}
+
+const SKILL_ID = "opencode-agy";
+const SKILL_NAME = "opencode-agy";
+const SKILL_PATH = "/builtin/opencode-agy/SKILL.md";
+
+/**
+ * Split the embedded SKILL.md into its frontmatter `description` and the bare
+ * body. Host builtins take `content` without frontmatter and the renderer
+ * inserts it verbatim, so the YAML must never reach the prompt.
+ */
+function parseSkillMarkdown(markdown: string): { description: string; body: string } {
+  const lines = markdown.split("\n");
+  const close = lines.findIndex((line, i) => i > 0 && line.trim() === "---");
+  if (lines[0]?.trim() !== "---" || close === -1) {
+    throw new Error("SKILL.md must open and close a '---' frontmatter block");
+  }
+  const field = (key: string): string => {
+    const line = lines.slice(1, close).find((l) => l.startsWith(`${key}:`));
+    const value = line?.slice(key.length + 1).trim();
+    if (!value) throw new Error(`SKILL.md frontmatter must set a non-empty '${key}'`);
+    return value;
+  };
+  if (field("name") !== SKILL_NAME) throw new Error(`SKILL.md name must be '${SKILL_NAME}'`);
+  const body = lines.slice(close + 1).join("\n").trim();
+  if (!body) throw new Error("SKILL.md body must not be empty");
+  return { description: field("description"), body };
+}
+
+/**
+ * Upsert the opencode-agy skill (OpenCode 2.x). Never throws: a skill problem
+ * must not fail plugin setup or block tool and command registration.
+ */
+async function registerAgySkill(ctx: any): Promise<void> {
+  if (!ctx || typeof ctx !== "object") return;
+  if (typeof ctx.skill?.transform !== "function") return;
+  try {
+    const { description: SKILL_DESCRIPTION, body: SKILL_CONTENT } = parseSkillMarkdown(agySkillMarkdown);
+    await ctx.skill.transform((editor: any) => {
+      // add overwrites silently, so check first; skip the write when nothing changed.
+      const existing = typeof editor.get === "function" ? editor.get(SKILL_ID) : undefined;
+      if (!existing) {
+        editor.add({ id: SKILL_ID, name: SKILL_NAME, description: SKILL_DESCRIPTION, path: SKILL_PATH, content: SKILL_CONTENT });
+      } else if (
+        existing.content !== SKILL_CONTENT ||
+        existing.description !== SKILL_DESCRIPTION ||
+        existing.name !== SKILL_NAME ||
+        existing.path !== SKILL_PATH
+      ) {
+        editor.update(SKILL_ID, (s: any) => {
+          s.name = SKILL_NAME;
+          s.description = SKILL_DESCRIPTION;
+          s.path = SKILL_PATH;
+          s.content = SKILL_CONTENT;
+        });
+      }
+    });
+  } catch (err: unknown) {
+    // Logged, not rethrown: a skill problem must never fail plugin setup.
+    console.warn("[opencode-agy] skill registration skipped:", redactError(err));
+  }
 }
 
 export async function setupV2Plugin(ctx: any): Promise<void> {
@@ -216,13 +287,7 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
         },
       };
 
-      if (typeof editor?.add === "function") {
-        editor.add(toolDef);
-      } else if (Array.isArray(editor)) {
-        editor.push(toolDef);
-      } else if (editor && typeof editor === "object") {
-        editor.agy = toolDef;
-      }
+      upsertRegistryEntry(editor, "agy", toolDef, value => value !== undefined);
     });
   }
 
@@ -269,13 +334,8 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
         },
       };
 
-      if (typeof editor?.add === "function") {
-        editor.add(cmdDef);
-      } else if (Array.isArray(editor)) {
-        editor.push(cmdDef);
-      } else if (editor && typeof editor === "object") {
-        editor.agy = cmdDef;
-      }
+      upsertRegistryEntry(editor, "agy", cmdDef, value => typeof (value as any)?.execute === "function");
     });
   }
+  await registerAgySkill(ctx);
 }

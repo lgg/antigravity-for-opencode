@@ -56,7 +56,7 @@ describe("buildAgyArgs", () => {
     expect(args[args.length - 1]).toBe("do something");
   });
 
-  test("maps all twelve versioned tiers correctly", () => {
+  test("maps original twelve versioned tiers correctly", () => {
     expect(buildAgyArgs({ prompt: "x", tier: "flash-3.8-hi" })).toContain(
       "Gemini 3.8 Flash (High)"
     );
@@ -151,8 +151,8 @@ describe("buildAgyArgs", () => {
     expect(args).toContain("45s");
   });
 
-  test("normalizes 0 or small to seconds", () => {
-    expect(buildAgyArgs({ prompt: "x", timeout: 0 })).toContain("0s");
+  test("rejects zero and normalizes small positive timeouts", () => {
+    expect(() => buildAgyArgs({ prompt: "x", timeout: 0 })).toThrow(AgyError);
     expect(buildAgyArgs({ prompt: "x", timeout: 5000 })).toContain("5s");
   });
 
@@ -306,7 +306,7 @@ describe("buildAgyArgs", () => {
     expect(loArgs).not.toContain("Gemini 3.8 Flash (Medium)");
   });
 
-  // ---- argon-4 family: mapping, 15m default, distinctness, overrides (Ultra-only upstream) ----
+  // ---- argon-4 family: mapping, 15m default, distinctness, overrides (account-dependent availability) ----
 
   test("argon-4-hi maps to Gemini 4 Argon (High) and defaults timeout to 15m", () => {
     const args = buildAgyArgs({ prompt: "x", tier: "argon-4-hi" });
@@ -487,9 +487,11 @@ describe("buildAgyArgs", () => {
     ).rejects.toMatchObject({ code: "INVALID_TIMEOUT" });
   });
 
-  test("literal 0 still coerces to 0s (preserved policy)", () => {
-    const args = buildAgyArgs({ prompt: "x", timeout: 0 });
-    expect(args).toContain("0s");
+  test("rejects malformed or non-positive timeout strings before spawn", () => {
+    for (const timeout of ["0", "0s", "-5m", "abc", "--sandbox", "1d", "5.5h"]) {
+      expect(() => buildAgyArgs({ prompt: "x", timeout })).toThrow(AgyError);
+    }
+    expect(buildAgyArgs({ prompt: "x", timeout: "2H" })).toContain("2h");
   });
 });
 
@@ -578,7 +580,7 @@ describe("runAgy (injected spawn)", () => {
     }
   });
 
-  test("classifies exit-1 unknown model as MODEL_NOT_FOUND with Ultra hint for Argon", async () => {
+  test("classifies exit-1 unknown model as MODEL_NOT_FOUND with plan hint for Argon", async () => {
     const fakeSpawn: SpawnFn = (() =>
       createFakeProc({
         stdout: "",
@@ -1464,3 +1466,16 @@ describe("stderr secret scrubbing (S2)", () => {
   });
 });
 
+
+
+test("maps all nine added upstream tiers", () => {
+  expect(buildAgyArgs({ prompt: "x", tier: "hydrogen-4-hi" })).toContain("Gemini 4 Hydrogen (High)");
+  expect(buildAgyArgs({ prompt: "x", tier: "hydrogen-4-med" })).toContain("Gemini 4 Hydrogen (Medium)");
+  expect(buildAgyArgs({ prompt: "x", tier: "hydrogen-4-lo" })).toContain("Gemini 4 Hydrogen (Low)");
+  expect(buildAgyArgs({ prompt: "x", tier: "hydrogen-4-xhigh" })).toContain("Gemini 4 Hydrogen (XHigh)");
+  expect(buildAgyArgs({ prompt: "x", tier: "neon-4-hi" })).toContain("Gemini 4 Neon (High)");
+  expect(buildAgyArgs({ prompt: "x", tier: "neon-4-med" })).toContain("Gemini 4 Neon (Medium)");
+  expect(buildAgyArgs({ prompt: "x", tier: "neon-4-lo" })).toContain("Gemini 4 Neon (Low)");
+  expect(buildAgyArgs({ prompt: "x", tier: "neon-4-xhigh" })).toContain("Gemini 4 Neon (XHigh)");
+  expect(buildAgyArgs({ prompt: "x", tier: "gpt-oss-120b-med" })).toContain("GPT-OSS 120B (Medium)");
+});

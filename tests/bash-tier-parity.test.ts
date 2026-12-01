@@ -23,6 +23,15 @@ const EXPECTED_TIERS = [
   { slug: "argon-4-hi", display: "Gemini 4 Argon (High)" },
   { slug: "argon-4-med", display: "Gemini 4 Argon (Medium)" },
   { slug: "argon-4-lo", display: "Gemini 4 Argon (Low)" },
+  { slug: "hydrogen-4-hi", display: "Gemini 4 Hydrogen (High)" },
+  { slug: "hydrogen-4-med", display: "Gemini 4 Hydrogen (Medium)" },
+  { slug: "hydrogen-4-lo", display: "Gemini 4 Hydrogen (Low)" },
+  { slug: "hydrogen-4-xhigh", display: "Gemini 4 Hydrogen (XHigh)" },
+  { slug: "neon-4-hi", display: "Gemini 4 Neon (High)" },
+  { slug: "neon-4-med", display: "Gemini 4 Neon (Medium)" },
+  { slug: "neon-4-lo", display: "Gemini 4 Neon (Low)" },
+  { slug: "neon-4-xhigh", display: "Gemini 4 Neon (XHigh)" },
+  { slug: "gpt-oss-120b-med", display: "GPT-OSS 120B (Medium)" },
 ];
 
 /** Case arm whose sole pattern is exactly `slug)` (no compound patterns). */
@@ -56,11 +65,11 @@ describe("bash tier parity (scripts/agy-delegate.sh)", () => {
     }
   });
 
-  test("usage help lists the twelve versioned tiers", () => {
+  test("usage help lists the 21 versioned tiers", () => {
     // Given: usage() heredoc
     const source = readScript();
 
-    // When / Then: help documents all twelve tier slugs
+    // When / Then: help documents all 21 tier slugs
     for (const { slug } of EXPECTED_TIERS) {
       expect(source).toContain(slug);
     }
@@ -174,7 +183,7 @@ describe("bash tier parity (scripts/agy-delegate.sh)", () => {
     expect(stderr).toBe("");
   });
 
-  test("usage help tier list is exactly the twelve v0.11.0 tiers", () => {
+  test("usage help tier list is exactly the 21 supported tiers", () => {
     // Given: usage() --tier option line
     const source = readScript();
     const m = source.match(/--tier\s+<([^>]+)>/);

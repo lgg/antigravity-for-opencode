@@ -172,8 +172,12 @@ describe("safe delegated review policy", () => {
       GITHUB_TOKEN: "secret3",
       GH_TOKEN: "secret4",
       DATABASE_URL: "secret5",
+      CUSTOM_PRIVATE_VALUE: "unknown secret",
+      SystemRoot: "C:\\Windows",
     });
     expect(clean.PATH).toBe("example");
+    expect(clean.CUSTOM_PRIVATE_VALUE).toBeUndefined();
+    expect(clean.SystemRoot).toBe("C:\\Windows");
     expect(clean.OPENAI_API_KEY).toBeUndefined();
     expect(clean.CODEX_AUTH_TOKEN).toBeUndefined();
     expect(clean.GITHUB_TOKEN).toBeUndefined();
@@ -200,4 +204,31 @@ describe("safe delegated review policy", () => {
     expect(hasPermissionDenial("Tool command denied: permission not granted")).toBe(true);
     expect(hasPermissionDenial("routine progress and status ok")).toBe(false);
   });
+});
+
+
+test("review defaults are enforced at runner boundary and strip key material", async () => {
+  const pem = "-----BEGIN PRIVATE KEY-----\nfixture-key-body\n-----END PRIVATE KEY-----";
+  const spawn: any = (argv: string[]) => {
+    expect(argv).toContain("--sandbox");
+    expect(argv).toContain("--output-format");
+    expect(argv.join(" ")).not.toContain("fixture-key-body");
+    return proc(JSON.stringify({status: "SUCCESS", response: "review", conversation_id: "../bad"}));
+  };
+  const result = await runAgy({prompt: pem, analysisOnly: true}, spawn);
+  expect(result.stdout).toBe("review");
+  expect(result.conversationId).toBeUndefined();
+});
+
+test("new models stay disabled for autonomous review without explicit host opt-in", async () => {
+  const previous = process.env.OPENCODE_AGY_ALLOW_OTHER_MODELS;
+  try {
+    delete process.env.OPENCODE_AGY_ALLOW_OTHER_MODELS;
+    for (const tier of ["neon-4-xhigh", "hydrogen-4-hi", "gpt-oss-120b-med"] as const) {
+      await rejectedWith("MODEL_NOT_ALLOWED", () => runAgy({prompt: "review", tier, analysisOnly: true}));
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_AGY_ALLOW_OTHER_MODELS;
+    else process.env.OPENCODE_AGY_ALLOW_OTHER_MODELS = previous;
+  }
 });

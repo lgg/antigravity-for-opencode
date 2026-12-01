@@ -139,25 +139,79 @@ export function parseAgyCommand(markdown: string): ParsedCommand {
  */
 export function isCommandDef(value: unknown): value is CommandDef {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  for (const key of Object.keys(value)) {
-    switch (key) {
-      case "template":
-      case "description":
-      case "agent":
-      case "model":
-      case "subtask":
-        break;
-      default:
-        return false;
-    }
+  const def = value as Record<string, unknown>;
+  if (!Object.hasOwn(def, "template") || typeof def.template !== "string" || !def.template.trim()) return false;
+  for (const key of ["description", "agent", "model"] as const) {
+    if (Object.hasOwn(def, key) && typeof def[key] !== "string") return false;
   }
-  if (!("template" in value)) return false;
-  if (typeof value.template !== "string" || value.template.trim().length === 0) return false;
-  if ("description" in value && typeof value.description !== "string") return false;
-  if ("agent" in value && typeof value.agent !== "string") return false;
-  if ("model" in value && typeof value.model !== "string") return false;
-  if ("subtask" in value && typeof value.subtask !== "boolean") return false;
+  if (Object.hasOwn(def, "subtask") && typeof def.subtask !== "boolean") return false;
   return true;
+}
+
+const registeredAddEditors = new WeakMap<object, Set<string>>();
+
+/**
+ * Insert `def` under `name` into whatever registry shape the host provides.
+ *
+ * Single implementation shared by v1 (`src/index.ts` config hook) and v2
+ * (`src/agy-v2.ts` transform editors), idempotent for every shape:
+ * - add-capable editors (OpenCode 2.x): append unless `has(name)` reports the
+ *   name taken; an add-only editor (no `has`) cannot be inspected, so what
+ *   this module already added is remembered per editor in a WeakMap (the
+ *   editor itself is never mutated);
+ * - Map registries: `set` unless `isValid` accepts the existing entry;
+ * - Array registries: push when absent, replace in place when invalid
+ *   (inserted entries are tagged with `name` so repeat calls can find them);
+ * - plain object registries: assign unless an own `name` key holds a value
+ *   `isValid` accepts.
+ * An entry `isValid` accepts is always preserved by identity (never copied),
+ * and sibling entries are never touched.
+ */
+export function upsertRegistryEntry(
+  editor: any,
+  name: string,
+  def: unknown,
+  isValid: (value: unknown) => boolean,
+): void {
+  if (typeof editor?.add === "function") {
+    if (typeof editor.has === "function") {
+      if (editor.has(name)) return;
+    } else {
+      // Add-only editor: remember per editor which names we already added.
+      let seen = registeredAddEditors.get(editor);
+      if (!seen) {
+        seen = new Set();
+        registeredAddEditors.set(editor, seen);
+      }
+      if (seen.has(name)) return;
+      editor.add(def);
+      seen.add(name);
+      return;
+    }
+    editor.add(def);
+    return;
+  }
+  if (editor instanceof Map) {
+    if (!isValid(editor.get(name))) editor.set(name, def);
+    return;
+  }
+  if (Array.isArray(editor)) {
+    const index = editor.findIndex((entry) => entry?.name === name);
+    if (index === -1) {
+      editor.push({ name, ...(def as Record<string, unknown>) });
+      return;
+    }
+    if (isValid(editor[index])) return;
+    editor.splice(index, 1, { name, ...(def as Record<string, unknown>) });
+    return;
+  }
+  if (
+    editor &&
+    typeof editor === "object" &&
+    !(Object.hasOwn(editor, name) && isValid(editor[name]))
+  ) {
+    editor[name] = def;
+  }
 }
 
 /**

@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
-import { runAgy, AgyError, type Tier, type AgyResult } from "./agy-runner";
-import { createAgyCommand, isCommandDef } from "./agy-command";
+import { runAgy, AgyError, redactError, type Tier, type AgyResult } from "./agy-runner";
+import { createAgyCommand, isCommandDef, upsertRegistryEntry } from "./agy-command";
 import { setupV2Plugin, buildAgyV2ToolResult, AGY_V2_TOOL_SCHEMA } from "./agy-v2";
 
 export interface UniversalAgyPlugin extends Plugin {
@@ -106,9 +106,9 @@ const v1Server: Plugin = async (ctx) => {
             .describe("The task to send to agy/Gemini. Be specific and scoped."),
 
           tier: tool.schema
-            .enum(["flash-3.8-hi", "flash-3.8-med", "flash-3.8-lo", "claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "argon-4-hi", "argon-4-med", "argon-4-lo"])
+            .enum(["flash-3.8-hi", "flash-3.8-med", "flash-3.8-lo", "claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "argon-4-hi", "argon-4-med", "argon-4-lo", "hydrogen-4-hi", "hydrogen-4-med", "hydrogen-4-lo", "hydrogen-4-xhigh", "neon-4-hi", "neon-4-med", "neon-4-lo", "neon-4-xhigh", "gpt-oss-120b-med"])
             .optional()
-            .describe("Model tier. flash-3.8-med (default) = Gemini 3.8 Flash Medium (works on every account). flash-3.8-hi = Gemini 3.8 Flash High, flash-3.8-lo = cheapest Flash. claude-sonnet-5-5-hi/med/lo = Claude Sonnet 5.5 (requires a Pro or Ultra plan). claude-opus-5-5-hi/med/lo = Claude Opus 5.5 (requires a Pro or Ultra plan). argon-4-hi/med/lo = Gemini 4 Argon (Ultra plan only). Gemini 3.6/3.7 Flash and 3.1 Pro tiers were removed upstream (Enterprise-only) and now return INVALID_TIER."),
+            .describe("Model tier. flash-3.8-med (default); flash-3.8-hi/med/lo = Gemini 3.8 Flash; claude-sonnet-5-5-hi/med/lo and claude-opus-5-5-hi/med/lo; argon-4-hi/med/lo; hydrogen-4-hi/med/lo/xhigh; neon-4-hi/med/lo/xhigh; gpt-oss-120b-med. Non-Flash tiers and exact model overrides require explicit OPENCODE_AGY_ALLOW_OTHER_MODELS=1. Account availability varies; use agy models. Removed tiers return INVALID_TIER."),
 
           dir: tool.schema
             .string()
@@ -129,13 +129,13 @@ const v1Server: Plugin = async (ctx) => {
               "Numbers/strings of digits are normalized to proper duration (300000 → '5m'). " +
               "Default: '15m' for every tier. " +
               "Hard upper bound: any value above 4h is silently clamped to '4h'. " +
-              "For long tasks (big merges, heavy refactors) use '15m' or '30m'."
+              "Only positive durations are accepted. For longer reviews use '15m' or '30m'."
             ),
 
           yolo: tool.schema
             .boolean()
             .optional()
-            .describe("UNSAFE unrestricted permission mode. Blocked by default, requires user environment opt-in. Do not use for unattended review."),
+            .describe("UNSAFE unrestricted permission mode. Blocked by default; requires sandbox: true and explicit OPENCODE_AGY_ALLOW_YOLO=1. Do not use for unattended review."),
 
           sandbox: tool.schema
             .boolean()
@@ -145,12 +145,12 @@ const v1Server: Plugin = async (ctx) => {
           continue: tool.schema
             .boolean()
             .optional()
-            .describe("Resume the most recent agy conversation (--continue). Useful for long-running or multi-turn work."),
+            .describe("Resume the most recent agy conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1."),
 
           conversation: tool.schema
             .string()
             .optional()
-            .describe("Resume a specific agy conversation by ID (--conversation <id>)."),
+            .describe("Resume a specific review conversation only with explicit OPENCODE_AGY_ALLOW_RESUME=1."),
 
           model: tool.schema
             .string()
@@ -181,7 +181,7 @@ const v1Server: Plugin = async (ctx) => {
             if (err instanceof AgyError) {
               const convId = err.details?.conversationId;
               const resumeHint = convId
-                ? `\nTo resume this exact conversation: pass conversation: "${convId}" (or --continue) together with a higher timeout (see details.suggestedNextTimeout) if available.`
+                ? `\nResume only if the host explicitly enabled OPENCODE_AGY_ALLOW_RESUME=1: pass conversation: "${convId}" with a higher timeout if available; otherwise start fresh.`
                 : "";
 
               const body = [
@@ -205,7 +205,7 @@ const v1Server: Plugin = async (ctx) => {
               };
             }
 
-            const message = err instanceof Error ? err.message : String(err);
+            const message = redactError(err);
             const body = [
               `AGY_UNEXPECTED_ERROR`,
               message,
@@ -227,13 +227,8 @@ const v1Server: Plugin = async (ctx) => {
     },
     config: async (cfg) => {
       // Preserve a schema-valid existing command; replace anything else.
-      if (isCommandDef(cfg.command?.agy)) {
-        return;
-      }
-      cfg.command = {
-        ...cfg.command,
-        agy: createAgyCommand(),
-      };
+      if (cfg.command == null || typeof cfg.command !== "object") cfg.command = {};
+      upsertRegistryEntry(cfg.command, "agy", createAgyCommand(), isCommandDef);
     },
   };
 };

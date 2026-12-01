@@ -119,7 +119,7 @@ of this plugin.
   malformed envelope, or a headless permission-denial notice is reported as
   `AGY_ERROR` rather than silently accepted as success.
 - `yolo: true` / `--dangerously-skip-permissions` is rejected unless **the
-  Windows user explicitly sets** `OPENCODE_AGY_ALLOW_YOLO=1`. Do not enable
+  user explicitly sets** `OPENCODE_AGY_ALLOW_YOLO=1` **and** `sandbox: true` is used. Do not enable
   it for automated projects.
 - `sandbox: false` is rejected in delegated review unless
   `OPENCODE_AGY_ALLOW_UNSANDBOXED=1` is set. On Windows the sandbox and
@@ -137,8 +137,8 @@ of this plugin.
   `OPENCODE_AGY_ALLOW_RESUME=1` is explicitly configured.
 - Non-Flash tiers and exact `model` overrides are rejected by default.
   To enable additional models, set `OPENCODE_AGY_ALLOW_OTHER_MODELS=1` yourself.
-- Delegated child processes receive a filtered subset of the parent
-  environment, excluding common OpenAI, Codex, GitHub and cloud secret keys.
+- Delegated child processes receive only an explicit allowlist of runtime,
+  profile, proxy and TLS environment variables. Other variables are not inherited.
   The plugin cannot prevent access to secrets stored elsewhere.
 - The calling main agent remains responsible for verifying results and
   continuing if Gemini reports a limitation.
@@ -170,7 +170,7 @@ file access on Windows; setting `dir` widens access.
 The tool accepts `prompt`, `tier`, `timeout`, `model`, `continue`,
 `conversation`, `dir`, `project`, `sandbox`, and `yolo`.
 Use `continue` and `conversation` only for prior review-only sessions and only after opting in. Other models require opt-in.
-Tier defaults to `flash-3.8-med` if available to the authenticated account.
+Tier defaults to `flash-3.8-med` if available to the authenticated account. Timeouts must be positive, default to 15 minutes, and are capped at four hours; a host timer also terminates an overrunning child.
 
 ### Slash command
 
@@ -184,13 +184,16 @@ The `hi` / `med` / `lo` suffix selects reasoning effort. Gemini 3.8 Flash tiers 
 
 | Tiers | Model | Account |
 | --- | --- | --- |
-| `flash-3.8-hi` / `flash-3.8-med` / `flash-3.8-lo` | Gemini 3.8 Flash | Pro & Ultra |
+| `flash-3.8-hi` / `flash-3.8-med` / `flash-3.8-lo` | Gemini 3.8 Flash | All plans (subject to account availability) |
 | `claude-sonnet-5-5-hi` / `claude-sonnet-5-5-med` / `claude-sonnet-5-5-lo` | Claude Sonnet 5.5 | Pro & Ultra |
 | `claude-opus-5-5-hi` / `claude-opus-5-5-med` / `claude-opus-5-5-lo` | Claude Opus 5.5 | Pro & Ultra |
-| `argon-4-hi` / `argon-4-med` / `argon-4-lo` | Gemini 4 Argon | **Ultra only** |
+| `argon-4-hi` / `argon-4-med` / `argon-4-lo` | Gemini 4 Argon | Paid Pro & Ultra |
+| `hydrogen-4-hi` / `hydrogen-4-med` / `hydrogen-4-lo` / `hydrogen-4-xhigh` | Gemini 4 Hydrogen | Check `agy models` |
+| `neon-4-hi` / `neon-4-med` / `neon-4-lo` / `neon-4-xhigh` | Gemini 4 Neon | Check `agy models` |
+| `gpt-oss-120b-med` | GPT-OSS 120B | Check `agy models` |
 
 > [!NOTE]
-> On Pro accounts, `argon-4-*` tiers fail with `MODEL_NOT_FOUND` until Ultra unlocks them. For reference, official Gemini 3.8 Flash limits (documentation facts, not enforced by this plugin): 1,000,000 input/context tokens and 65,536 max output tokens ([model card](https://deepmind.google/models/model-cards/gemini-3-8-flash)).
+> Non-Flash tiers and exact model overrides remain disabled for review unless the host explicitly sets `OPENCODE_AGY_ALLOW_OTHER_MODELS=1`. Account availability varies; run `agy models`. For reference, official Gemini 3.8 Flash limits (documentation facts, not enforced by this plugin): 1,000,000 input/context tokens and 65,536 max output tokens ([model card](https://deepmind.google/models/model-cards/gemini-3-8-flash)).
 
 > [!WARNING]
 > `flash-3.5-*`, `flash-3.6-*`, `flash-3.7-*`, and `pro-3.1-*` were removed (Enterprise-only upstream) and have **no aliases** — they return `INVALID_TIER`. Map old names: `flash-3.5-hi/med` → `flash-3.8-hi/med`, and the old default `flash-3.7-med` → `flash-3.8-med`.
@@ -240,3 +243,9 @@ Pragmatic over clever. Minimal surface area. Failures are data, not crashes. The
 ---
 
 Design inspired by [antigravity-for-claude-code](https://github.com/yuting0624/antigravity-for-claude-code).
+
+## OpenCode 2 built-in review skill
+
+The plugin registers `opencode-agy` in-process. It guides the host agent to delegate independent text reviews only; the host agent implements and verifies changes. All existing opt-in gates remain in force. OpenCode 1 uses the existing `./v1` entrypoint without skill registration.
+
+The standalone Bash delegate is a separate manually invoked CLI wrapper, not the review tool; do not use it to bypass the review policy. Its workspace and YOLO consent rules follow upstream. The plugin also requires sandbox for explicit YOLO opt-in.

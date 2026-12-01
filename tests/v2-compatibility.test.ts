@@ -9,7 +9,7 @@ describe("Task 1: package.json contracts & dependencies", () => {
   const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
 
   test("version is bumped to 0.11.0", () => {
-    expect(pkg.version).toBe("0.12.0");
+    expect(pkg.version).toBe("0.16.0");
   });
 
   test("peerDependencies includes both @opencode-ai/plugin and @opencode/plugin", () => {
@@ -295,6 +295,9 @@ describe("Task 3: Universal Dual-Export Entrypoint", () => {
   test("Separate V1 entrypoint retains callable default", async () => {
     const mod = await import("../src/v1");
     expect(typeof mod.default).toBe("function");
+    expect(Object.keys(mod)).toEqual(["default"]);
+    expect(typeof mod.default.server).toBe("function");
+    expect(typeof mod.default.setup).toBe("function");
     const hooks = await mod.default(fakeV1Ctx());
     expect(hooks.tool?.agy).toBeDefined();
     expect(hooks.config).toBeDefined();
